@@ -3211,7 +3211,9 @@ fn spectrum_snapshot() -> Vec<u8> {
     ] {
         snapshot[at..at + 2].copy_from_slice(&u16::to_le_bytes(word));
     }
-    snapshot[19] = 0b100;
+    // IFF2 in bit 2, and in bit 0 as well, where MAME reads IFF1 and the
+    // emulator writes the flag again, so that a saved copy is this one.
+    snapshot[19] = 0b101;
     // R with bit 7 set, which no instruction counts, and bit 2 clear, unlike
     // the IFF2 beside it.
     snapshot[20] = 0xC9;
