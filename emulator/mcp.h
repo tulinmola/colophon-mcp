@@ -12,6 +12,7 @@
 
 #include "cpc.h"
 #include "spectrum.h"
+#include "tzx.h"
 
 /* What a run did. */
 typedef struct {
@@ -42,7 +43,7 @@ typedef enum {
   MCP_IN,
   /* The processor writing such a port. */
   MCP_OUT,
-  /* One of a CPC's PSG registers written, by its number. */
+  /* One of a CPC's or a +2's PSG registers written, by its number. */
   MCP_PSG,
   /* One of a CPC's 6845 registers written, by the number its address
      register holds. */
@@ -54,20 +55,12 @@ typedef enum {
 
 /* A location is a byte of memory, numbered as the machine holds it, whatever
    address the processor reaches it at: the RAM's bytes from 0, as they stand
-   in the RAM, and from MCP_FIRST_ROM_LOCATION the ROMs', MCP_ROM_BYTES to a
-   ROM: the ROM at &0000, a CPC's lower ROM or a Spectrum's only one, then a
-   CPC's upper ROMs by their numbers. A Spectrum's locations end with its
-   ROM. */
+   in the RAM, a +2's banks in order, and from MCP_FIRST_ROM_LOCATION the
+   ROMs', MCP_ROM_BYTES to a ROM: a CPC's lower ROM, then its upper ROMs by
+   their numbers, and a Spectrum's as its chip holds them, a +2's 128 ROM
+   before its 48K one. */
 #define MCP_FIRST_ROM_LOCATION 0x20000
 #define MCP_ROM_BYTES 0x4000
-#define MCP_SPECTRUM_LOCATIONS (MCP_FIRST_ROM_LOCATION + SPECTRUM_ROM_SIZE)
-
-/* The memory a condition asks to hold an instruction or a byte read. */
-typedef enum {
-  MCP_ANY_MEMORY,
-  MCP_RAM,
-  MCP_ROM,
-} mcp_memory_t;
 
 /* The list a condition is given in, which says what its matches do. */
 typedef enum {
@@ -82,12 +75,13 @@ typedef enum {
 /* The most bytes a condition's guard compares. */
 #define MCP_GUARD_BYTES 8
 
-/* Bytes memory must hold, as the processor reads it, for a condition to
-   match: length bytes from address, each equal to its byte in bytes on the
-   bits set in its mask, a byte in bytes holding no bit its mask clears. A
-   guard of no bytes always holds. */
+/* Bytes memory must hold for a condition to match: length bytes from first,
+   an address the processor reads them from or, where located, a location,
+   each equal to its byte in bytes on the bits set in its mask, a byte in
+   bytes holding no bit its mask clears. A guard of no bytes always holds. */
 typedef struct {
-  uint16_t address;
+  uint32_t first;
+  bool located;
   uint8_t length;
   uint8_t bytes[MCP_GUARD_BYTES];
   uint8_t masks[MCP_GUARD_BYTES];
@@ -95,10 +89,14 @@ typedef struct {
 
 typedef struct {
   mcp_kind_t kind;
-  /* The first address or register of the range, or the port. */
-  uint16_t first;
-  /* The last address or register of the range. */
-  uint16_t last;
+  /* The first address, location or register of the range, or the port. */
+  uint32_t first;
+  /* The last address, location or register of the range. */
+  uint32_t last;
+  /* Whether first and last are locations, so that an instruction or an
+     access to memory matches by the location it reaches, whatever address
+     reaches it. */
+  bool located;
   /* The bits of a port's address that its device decodes. */
   uint16_t mask;
   /* The bytes an access matches: from first_value to last_value, 0 to &FF
@@ -108,7 +106,6 @@ typedef struct {
   /* Whether a write matches only where it leaves the byte, or the register,
      holding other than it held. */
   bool changes;
-  mcp_memory_t memory;
   /* Read as a match is made: before an instruction begins, or once the tick
      that made an access has run. */
   mcp_guard_t when;
@@ -124,26 +121,30 @@ typedef struct {
 /* The most bytes of memory one capture holds, the watch's spans together. */
 #define MCP_CAPTURED_BYTES 64
 
-/* Where a span of memory starts: at its own address, or at the address the
-   processor's SP or PC holds as the capture is taken. */
+/* Where a span of memory starts: at its own address, at the address the
+   processor's SP or PC holds as the capture is taken, or at its own
+   location. */
 typedef enum {
   MCP_START_ADDRESS,
   MCP_START_SP,
   MCP_START_PC,
+  MCP_START_LOCATION,
 } mcp_start_t;
 
-/* A span of memory captured: where it starts, the address the processor
-   reaches its first byte at when it starts at its own, and how many bytes.
-   One at its own address ends at &FFFF or before; one at SP or PC runs on
-   past &FFFF to &0000, as the processor's addresses do. */
+/* A span of memory captured: where it starts, its first byte's address or
+   location where it starts at its own, and how many bytes. One at its own
+   address ends at &FFFF or before, and one at its own location in the memory
+   that holds it; one at SP or PC runs on past &FFFF to &0000, as the
+   processor's addresses do. */
 typedef struct {
   mcp_start_t start;
-  uint16_t address;
+  uint32_t first;
   uint16_t length;
 } mcp_span_t;
 
 /* What a match captured: the processor, and the bytes of the watch's spans,
-   one span after another, as the processor reads them. */
+   one span after another, as the processor reads them or, at a location, as
+   the memory holds them. */
 typedef struct {
   z80_t cpu;
   uint8_t memory[MCP_CAPTURED_BYTES];
@@ -158,9 +159,9 @@ typedef struct {
   uint16_t address;
   /* The location the address reached; the port, or the register, again. */
   uint32_t location;
-  /* The byte read or written, a port's as the processor took it, a PSG
-     register's as port A gave it and a 6845 register's as the bus carried
-     it; 0 for an instruction. */
+  /* The byte read or written, a port's as the processor took it, a CPC's PSG
+     register's as port A gave it, a +2's as the bus carried it, and a 6845
+     register's as the bus carried it; 0 for an instruction. */
   uint8_t value;
   /* Where the instruction that made an access begins, unless the response to
      an interrupt made it, and the location it began at. */
@@ -227,7 +228,7 @@ typedef struct {
      counts_per_kind counts to a kind, by location, port or register, or by
      pc's location where counts_by_pc, for each of the MCP_KINDS kinds in the
      order mcp_kind_t gives them; NULL if the list is empty. counts_per_kind
-     is at least mcp_cpc_locations, or MCP_SPECTRUM_LOCATIONS. */
+     is at least mcp_cpc_locations or mcp_spectrum_locations. */
   uint32_t *counts;
   uint32_t counts_per_kind;
   /* Whether an access is counted by where the instruction that made it
@@ -263,10 +264,11 @@ typedef struct {
   bool responding;
   uint16_t pc;
   uint32_t pc_location;
-  /* The location an address reads, or writes, as the machine stands, and
-     the byte the processor reads there. */
+  /* The location an address reads, or writes, as the machine stands, the
+     byte the processor reads there, and the byte a location holds. */
   uint32_t (*locate)(const void *machine, uint16_t address, bool writing);
   uint8_t (*peek)(const void *machine, uint16_t address);
+  uint8_t (*peek_location)(const void *machine, uint32_t location);
   const void *machine;
   /* Whether a condition asks for changes, so that the run reads what a write
      can change before each tick and, where the watch sees the tick, after
@@ -281,7 +283,8 @@ typedef struct {
      under way, or of the response to an interrupt, which capture at its
      end. */
   uint32_t first_to_capture;
-  /* A port read matched and kept, and still on the bus: where it is kept. */
+  /* A port read matched and kept, whose byte the processor has yet to take:
+     where it is kept. */
   bool port_read_held;
   uint32_t port_read_match;
   /* The place the instruction under way first matched, whose bytes it is
@@ -332,6 +335,28 @@ uint32_t mcp_cpc_locate(const cpc_t *cpc, uint16_t address, bool writing);
  * none fitted selects. */
 uint32_t mcp_cpc_locations(const cpc_t *cpc);
 
+/* The location an address reaches, as spectrum.c's read_memory finds it: the
+ * ROM below SPECTRUM_RAM_BASE, which a write reaches and leaves as it was, a
+ * +2's second ROM where its bank register's SPECTRUM_BANK_ROM is set, and the
+ * RAM above, a 48K's numbered as though 48K were fitted, and a +2's showing
+ * bank 5 at 0x4000, bank 2 at 0x8000 and at 0xC000 the bank its register
+ * names (colophon-emulator at e2c7278, rom_offset and ram_offset). A write
+ * reaches what a read does. */
+uint32_t mcp_spectrum_locate(const spectrum_t *spectrum, uint16_t address);
+
+/* How many locations a Spectrum's numbering spans: to the end of its
+ * model's ROM. */
+uint32_t mcp_spectrum_locations(const spectrum_t *spectrum);
+
+/* The byte a location holds, which is to be one the machine has: in its RAM,
+ * or in a ROM it has fitted. */
+uint8_t mcp_cpc_peek_location(const cpc_t *cpc, uint32_t location);
+uint8_t mcp_spectrum_peek_location(const spectrum_t *spectrum, uint32_t location);
+
+/* The machine a Spectrum's tape is read for: its clock, and the machine
+ * itself asked whether it is in 48K mode as a tape reaches block 0x2A. */
+tzx_machine mcp_spectrum_tape_machine(const spectrum_t *spectrum);
+
 /* Whether the processor waits on HALT with IFF1 clear, which it does for good
  * on either machine: INT is refused while IFF1 is clear, and neither drives
  * NMI, the only other way out of HALT but a reset, so only an NMI written in
@@ -362,9 +387,10 @@ mcp_run_t mcp_spectrum_step(spectrum_t *spectrum, uint32_t instructions);
  * field may hold. The core indexes and sizes by some of its fields without
  * checking them, because nothing it does itself can take them out of range;
  * a write from outside can, and these hold it to the same ranges, hold a CPC
- * to the type of 6845 it was built with, and keep a processor from being held
- * for good. `standing` is the machine as it stands, whose buffers are of the
- * sizes it was handed when it was built. */
+ * to the type of 6845 it was built with and a Spectrum to its model and its
+ * ULA's frame, and keep a processor from being held for good. `standing` is
+ * the machine as it stands, whose buffers are of the sizes it was handed when
+ * it was built. */
 const char *mcp_cpc_check(const cpc_t *standing, const cpc_t *written);
 const char *mcp_spectrum_check(const spectrum_t *standing, const spectrum_t *written);
 
@@ -379,8 +405,9 @@ const char *mcp_floppy_check(const floppy_t *written);
  * derived from that tick (ula.h, ula_seek). */
 void mcp_spectrum_seek(spectrum_t *spectrum);
 
-/* The checks of the parts both machines have. */
+/* The checks of the parts more than one machine has. */
 const char *mcp_z80_check(const z80_t *written);
 const char *mcp_monitor_check(const monitor_t *standing, const monitor_t *written);
+const char *mcp_ay38910_check(const ay38910_t *written);
 
 #endif

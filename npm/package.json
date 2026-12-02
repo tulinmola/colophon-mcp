@@ -1,6 +1,6 @@
 {
   "name": "colophon-mcp",
-  "description": "The Amstrad CPC 464, 664 and 6128 and the ZX Spectrum 48K, with their firmware, handed to an agent over the Model Context Protocol.",
+  "description": "The Amstrad CPC 464, 664 and 6128 and the ZX Spectrum 48K and +2, with their firmware, handed to an agent over the Model Context Protocol.",
   "keywords": [
     "mcp",
     "model-context-protocol",

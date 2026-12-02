@@ -2,8 +2,8 @@ EMULATOR_DIR ?= ../colophon-emulator
 
 # A client this repository did not write, pinned: the protocol's own
 # Inspector, https://github.com/modelcontextprotocol/inspector, run through
-# npx, which wants Node 22.19 or later.
-INSPECTOR = @modelcontextprotocol/inspector@2.11.0
+# npx, which wants Node 22.23.4, 24.22.1 or 26.12.1, or later in each line.
+INSPECTOR = @modelcontextprotocol/inspector@2.17.0
 
 CLANG_FORMAT ?= $(shell command -v clang-format 2>/dev/null || echo xcrun clang-format)
 CLANG_TIDY ?= $(shell command -v clang-tidy 2>/dev/null || command -v /opt/homebrew/opt/llvm/bin/clang-tidy 2>/dev/null || echo clang-tidy)
@@ -39,11 +39,11 @@ test-sanitized:
 	  cargo test --target "$$(rustc -vV | sed -n 's/host: //p')" \
 	  --target-dir "$${CARGO_TARGET_DIR:-target}/sanitized" --lib -- --include-ignored
 
-# The firmware tier: the server running the firmware the emulator fetches,
-# held against the emulator's own command line, both made there if they are
-# not yet.
+# The firmware tier: the server running the firmware and the programs the
+# emulator fetches, held against the emulator's own command line, all made
+# there if they are not yet.
 test-firmware:
-	$(MAKE) -C $(EMULATOR_DIR) roms build/emulator
+	$(MAKE) -C $(EMULATOR_DIR) roms programs build/emulator
 	cargo test --test protocol -- --ignored
 
 # The disassembly tier's evidence, which no test here wrote, each file checked
@@ -56,10 +56,10 @@ test-firmware:
 # https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual, a reading
 # archive.org may make afresh, and its hash refuses any other. The 48K's
 # firmware is the emulator's.
-SKOOLKIT = https://files.pythonhosted.org/packages/source/s/skoolkit/skoolkit-10.1.tar.gz
-SKOOLKIT_SHA256 = e71f0bac2bd38de1eacbb58650e95d43082351a1e9ecb8edecb11da112d02383
-ROM_SKOOL = https://raw.githubusercontent.com/skoolkid/rom/20260409/sources/rom.skool
-ROM_SKOOL_SHA256 = 07c1eeeeb471016a4e2090110b5717b45f8310a806f61bd60986d22f1a3a2696
+SKOOLKIT = https://files.pythonhosted.org/packages/source/s/skoolkit/skoolkit-10.2.tar.gz
+SKOOLKIT_SHA256 = 595fde2c3d96e3a2a0b0ab7d123a64a027e6d0ef79fd5159b99e9f01e3adafc6
+ROM_SKOOL = https://raw.githubusercontent.com/skoolkid/rom/20261111/sources/rom.skool
+ROM_SKOOL_SHA256 = 0dfcf5482eb4e2e196dc263b864e20805393b9dd42e9bf3141106eb8a023231f
 SOFT968 = https://archive.org/download/SOFT968TheAmstrad6128FirmwareManual/SOFT968%20-%20The%20Amstrad%206128%20Firmware%20manual_djvu.txt
 SOFT968_SHA256 = 9d295b2800abe5974617ebb3f51fb5a9866a6a30aaafe6c7e012aeb0e0efce78
 SHA256SUM ?= $(shell command -v sha256sum 2>/dev/null || echo shasum -a 256)

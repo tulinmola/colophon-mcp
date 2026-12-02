@@ -83,6 +83,8 @@ impl Roms {
             ("cpc464.rom", 0x8000),
             ("amsdos.rom", 0x4000),
             ("spectrum48.rom", 0x4000),
+            ("spectrumplus2-0.rom", 0x4000),
+            ("spectrumplus2-1.rom", 0x4000),
         ])
     }
 
@@ -1236,10 +1238,11 @@ const RETN: [u8; 2] = [0xED, 0x45];
 // CRTC Compendium" v1.11, https://shaker.logonsystem.eu/ACCC1.11-EN.pdf
 const CPC_FRAME_TICKS: u64 = 19968 * 4;
 
-// 224 T-states to a line and 312 lines to a frame on a 48K's Ferranti ULA:
-// libspectrum's timings.c,
+// 224 T-states to a line and 312 lines to a frame on a 48K's Ferranti ULA,
+// and 228 and 311 on a +2's: libspectrum's timings.c,
 // https://sourceforge.net/p/fuse-emulator/libspectrum/ci/master/tree/timings.c
 const SPECTRUM_FRAME_TICKS: u64 = 224 * 312;
+const PLUS2_FRAME_TICKS: u64 = 228 * 311;
 
 // INC BC with I in contended memory is charged by the ULA wherever the beam
 // stands, so how long each pass takes depends on everything the machine has
@@ -1425,6 +1428,13 @@ fn every_tool_says_what_it_does_to_the_machines_and_that_nothing_else_is_reached
 
 #[test]
 fn a_run_by_frames_ends_at_a_retrace_and_one_by_ticks_runs_exactly_that_many() {
+    let roms = Roms::programmed("spectrumplus2-0.rom", &[DI, HALT]);
+    let mut session = Session::start(&roms);
+    let plus2 = session.open("spectrumplus2");
+    session.step(&plus2, 2);
+    session.run(&plus2, json!({ "frames": 2 }));
+    let frame = session.run(&plus2, json!({ "frames": 1 }));
+    assert_eq!(frame["ticks"], PLUS2_FRAME_TICKS, "{frame}");
     let roms = Roms::programmed("spectrum48.rom", &[DI, HALT]);
     let mut session = Session::start(&roms);
     let handle = session.open("spectrum48");
@@ -1847,6 +1857,7 @@ fn every_path_inspects_description_names_is_read() {
         .to_owned();
     let cpc = session.open("cpc6128");
     let spectrum = session.open("spectrum48");
+    let plus2 = session.open("spectrumplus2");
     let items: Vec<&str> = description
         .lines()
         .filter(|line| line.starts_with("- "))
@@ -1854,9 +1865,9 @@ fn every_path_inspects_description_names_is_read() {
     assert_eq!(items.len(), 3, "{description}");
     for item in items {
         let handles = match item.split(':').next() {
-            Some("- Both machines") => vec![&cpc, &spectrum],
+            Some("- Every machine") => vec![&cpc, &spectrum, &plus2],
             Some("- CPC") => vec![&cpc],
-            Some("- Spectrum") => vec![&spectrum],
+            Some("- Spectrum") => vec![&spectrum, &plus2],
             _ => panic!("{item} names no machine"),
         };
         for path in item.split('`').skip(1).step_by(2) {
@@ -1995,6 +2006,63 @@ fn set_changes_no_6845_type() {
     assert_eq!(session.inspect(&handle, "crtc.type"), 3);
 }
 
+// A Spectrum's model indexes the core's table of models and decides whether
+// the machine answers a bank register's port, and the core reads bit 4 of
+// the bank register as the ROM chip's A14 whatever the model, past the end
+// of a 48K's ROM, and latches the register whenever it is latching one (the
+// emulator's spectrum.c, spectrum_clock_hertz, bank_register_answers,
+// rom_offset and spectrum_tick). A ULA's frame is its type's, "fixed for the
+// life of the chip", and the core divides by its lengths (ula.h; ula.c,
+// ula_seek). A +2's sound chip is held to its sixteen registers as a CPC's
+// is.
+#[test]
+fn set_holds_a_spectrum_to_its_model_and_its_ulas_frame() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    let forty_eight = session.open("spectrum48");
+    let plus2 = session.open("spectrumplus2");
+    let refused = |session: &mut Session, handle: &str, values: Value| {
+        session.refusal("set", json!({ "handle": handle, "values": values }))
+    };
+    let model = "model is the model the machine was built as and cannot change; write it as it \
+                 reads, or open the other model with machine_open";
+    for (handle, other) in [(&forty_eight, "SPECTRUM_PLUS2"), (&plus2, "SPECTRUM_48K")] {
+        assert_eq!(
+            refused(&mut session, handle, json!({ "model": other })),
+            model
+        );
+        let frame = session.inspect(handle, "ula.frame");
+        for (field, value) in frame.as_object().expect("the frame's fields") {
+            let path = format!("ula.frame.{field}");
+            let other = value.as_u64().expect("a length") + 1;
+            assert_eq!(
+                refused(&mut session, handle, json!({ path.clone(): other })),
+                "ula.frame is the frame of the ULA the machine was built with and cannot change; \
+                 write it as it reads",
+                "{path}"
+            );
+        }
+    }
+    assert_eq!(
+        refused(&mut session, &forty_eight, json!({ "bank_register": 0x10 })),
+        "bank_register is a +2's, and a 48K has none: write 0"
+    );
+    assert_eq!(
+        refused(
+            &mut session,
+            &forty_eight,
+            json!({ "latching_bank_register": true })
+        ),
+        "latching_bank_register is a +2's, and a 48K has no bank register to latch: write false"
+    );
+    assert_eq!(
+        refused(&mut session, &plus2, json!({ "psg.selected": 16 })),
+        "psg.selected selects one of the 16 registers; write 0 to 15"
+    );
+    session.set(&plus2, json!({ "bank_register": 0x17, "psg.selected": 15 }));
+    assert_eq!(session.inspect(&plus2, "bank_register"), 0x17);
+}
+
 // A processor selects a RAM configuration by writing &C0 and its number, and
 // "Ram management" (Kevin Thacker's cpctech),
 // https://web.archive.org/web/20260511001355/https://cpctech.cpcwiki.de/docs/rampage.html, gives the blocks each puts
@@ -2082,7 +2150,8 @@ fn memory_ends_at_ffff_and_says_so() {
             refusal.ends_with(
                 "an address is a number from 0 to 65535, or hexadecimal from &0000 to &FFFF, \
                  written with &, #, $ or 0x before it; \"cpu.sp\" or \"cpu.pc\" stands for the \
-                 address the register holds"
+                 address the register holds; or a location is a memory's name and an offset in \
+                 it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
             ),
             "{refusal}"
         );
@@ -2109,43 +2178,78 @@ fn memory_ends_at_ffff_and_says_so() {
     }
 }
 
-// A CPC's RAM read by its own addresses, as its video hardware reads it:
-// under the lower ROM at &0000, and the second 64K's first bank, which RAM
-// configuration 4 pages in at &4000 (cpctech's "Ram management"), at &10000
-// whatever is paged in.
+// A memory read by location, whatever the processor has paged in: a CPC's
+// RAM under the lower ROM at &0000, and the second 64K's first bank, which
+// RAM configuration 4 pages in at &4000 (cpctech's "Ram management"), at
+// &10000; AMSDOS, upper ROM 7, while BASIC is selected; a +2's bank 7 while
+// bank 0 stands at &C000, its bank n at n×&4000, and its ROM 1 while ROM 0 is
+// paged in; and a 48K's RAM from 0 at &4000.
 #[test]
-fn peek_reads_a_cpcs_ram_by_its_own_addresses() {
+fn peek_reads_a_memory_by_location_whatever_is_paged_in() {
     let roms = Roms::programmed("cpc6128.rom", &[0x11]);
+    roms.write_at("amsdos.rom", 0x0006, &[0xAD]);
+    roms.write_at("spectrumplus2-1.rom", 0x15F2, &[0xF2]);
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
     session.poke(&handle, json!(0), "AA");
     session.set(&handle, json!({ "mmr": 0xC4 }));
     session.poke(&handle, json!("&4000"), "BB");
     session.set(&handle, json!({ "mmr": 0xC0 }));
-    let peek = |session: &mut Session, arguments: Value| {
+    let peek = |session: &mut Session, handle: &str, arguments: Value| {
         let mut arguments = arguments;
         arguments["handle"] = json!(handle);
         session.answer("peek", arguments)
     };
     assert_eq!(
-        peek(&mut session, json!({ "address": 0 })),
-        json!({ "address": "&0000", "rom": "lower", "bytes": "11" })
+        peek(&mut session, &handle, json!({ "address": 0 })),
+        json!({ "address": "&0000", "location": "lower rom &0000", "bytes": "11" })
+    );
+    for (given, length, location, bytes) in [
+        ("ram &0000", 1, "ram &0000", "AA"),
+        ("ram &10000", 2, "ram &10000", "BB00"),
+        ("ram &1FFFF", 1, "ram &1FFFF", "00"),
+        ("RAM #ffff", 1, "ram &FFFF", "00"),
+        (" ram\t&0000 ", 1, "ram &0000", "AA"),
+        ("upper  rom 7 &0006", 1, "upper rom 7 &0006", "AD"),
+        ("upper rom 7 &0006", 1, "upper rom 7 &0006", "AD"),
+        ("Lower ROM 0x0", 1, "lower rom &0000", "11"),
+    ] {
+        assert_eq!(
+            peek(
+                &mut session,
+                &handle,
+                json!({ "address": given, "length": length })
+            ),
+            json!({ "location": location, "bytes": bytes }),
+            "{given}"
+        );
+    }
+    let plus2 = session.open("spectrumplus2");
+    session.set(&plus2, json!({ "bank_register": 7 }));
+    session.poke(&plus2, json!("&C123"), "77");
+    session.set(&plus2, json!({ "bank_register": 0 }));
+    session.poke(&plus2, json!("&C123"), "00");
+    assert_eq!(
+        peek(&mut session, &plus2, json!({ "address": "ram &1C123" })),
+        json!({ "location": "ram &1C123", "bytes": "77" })
     );
     assert_eq!(
-        peek(&mut session, json!({ "ram": 0 })),
-        json!({ "ram": "&0000", "bytes": "AA" })
+        peek(&mut session, &plus2, json!({ "address": "&C123" })),
+        json!({ "address": "&C123", "location": "ram &0123", "bytes": "00" })
     );
     assert_eq!(
-        peek(&mut session, json!({ "ram": "&10000", "length": 2 })),
-        json!({ "ram": "&10000", "bytes": "BB00" })
+        peek(&mut session, &plus2, json!({ "address": "rom 1 &15F2" })),
+        json!({ "location": "rom 1 &15F2", "bytes": "F2" })
     );
     assert_eq!(
-        peek(&mut session, json!({ "ram": "&1FFFF" })),
-        json!({ "ram": "&1FFFF", "bytes": "00" })
+        peek(&mut session, &plus2, json!({ "address": "&15F2" })),
+        json!({ "address": "&15F2", "location": "rom 0 &15F2", "bytes": "00" })
     );
+    let spectrum = session.open("spectrum48");
+    session.poke(&spectrum, json!("&4000"), "48");
     assert_eq!(
-        peek(&mut session, json!({ "ram": 65535 })),
-        json!({ "ram": "&FFFF", "bytes": "00" })
+        peek(&mut session, &spectrum, json!({ "address": "ram &0000" })),
+        json!({ "location": "ram &0000", "bytes": "48" })
     );
     let refused = |session: &mut Session, handle: &str, arguments: Value| {
         let mut arguments = arguments;
@@ -2156,48 +2260,112 @@ fn peek_reads_a_cpcs_ram_by_its_own_addresses() {
         refused(
             &mut session,
             &handle,
-            json!({ "ram": "&1FFFF", "length": 2 })
+            json!({ "address": "ram &1FFFF", "length": 2 })
         ),
-        "2 bytes from &1FFFF run past &1FFFF, the end of the RAM; give at most 1 \
-         from there"
+        "2 bytes from ram &1FFFF run past ram &1FFFF, the end of ram; give at most 1 from there"
     );
     assert_eq!(
-        refused(&mut session, &handle, json!({ "ram": 0, "length": 4097 })),
+        refused(
+            &mut session,
+            &handle,
+            json!({ "address": "upper rom 7 &3FFF", "length": 2 })
+        ),
+        "2 bytes from upper rom 7 &3FFF run past upper rom 7 &3FFF, the end of upper rom 7; give \
+         at most 1 from there"
+    );
+    assert_eq!(
+        refused(
+            &mut session,
+            &handle,
+            json!({ "address": "ram &0000", "length": 4097 })
+        ),
         "give 1 to 4096 bytes, not 4097"
     );
-    let either = "give address or ram, exactly one: {\"address\": \"&C000\"} \
-                  reads as the processor does, through the banking and the ROMs, and {\"ram\": \
-                  \"&1C000\"} reads a CPC's RAM by its own addresses";
-    assert_eq!(refused(&mut session, &handle, json!({})), either);
     assert_eq!(
-        refused(&mut session, &handle, json!({ "address": 0, "ram": 0 })),
-        either
-    );
-    assert!(
-        refused(&mut session, &handle, json!({ "ram": "&20000" })).ends_with(
-            "an address in the RAM is a number from 0 to 131071, or hexadecimal from &0000 to \
-             &1FFFF, written with &, #, $ or 0x before it"
-        )
+        refused(&mut session, &handle, json!({ "address": "ram &20000" })),
+        "\"ram &20000\" is past ram &1FFFF, the end of ram; give an offset of &1FFFF or below"
     );
     let cpc464 = session.open("cpc464");
     assert_eq!(
-        refused(&mut session, &cpc464, json!({ "ram": "&10000" })),
-        "ram &10000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
+        refused(&mut session, &cpc464, json!({ "address": "ram &10000" })),
+        "\"ram &10000\" is past ram &FFFF, the end of ram; give an offset of &FFFF or below"
     );
-    let spectrum = session.open("spectrum48");
     assert_eq!(
-        refused(&mut session, &spectrum, json!({ "ram": "&4000" })),
-        "ram names a CPC's RAM by its own addresses; a Spectrum's RAM is at &4000 to &FFFF, so \
-         read it with address"
+        refused(
+            &mut session,
+            &cpc464,
+            json!({ "address": "upper rom 7 &0000" })
+        ),
+        "\"upper rom 7 &0000\" names no memory a cpc464 has; its memories are \"ram\", \
+         \"lower rom\", \"upper rom 0\""
     );
+    assert_eq!(
+        refused(&mut session, &spectrum, json!({ "address": "rom 1 &0000" })),
+        "\"rom 1 &0000\" names no memory a spectrum48 has; its memories are \"ram\", \"rom\""
+    );
+    for given in ["ram 1C000", "ram &", "ram &1234567", "ram &G000"] {
+        assert_eq!(
+            refused(&mut session, &spectrum, json!({ "address": given })),
+            format!(
+                "\"{given}\" is not a location; a location is a memory's name and an offset in \
+                 it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
+            )
+        );
+    }
 }
 
-// A CPC's RAM written by its own addresses, as peek reads it, whatever is
-// paged in: under the lower ROM at &0000, and across the end of the first 64K
-// into the second's first block, which RAM configuration 4 pages in at &4000
-// among the first's blocks 0, 2 and 3 (cpctech's "Ram management").
+// What each machine's locations name, as machine_open lists them: the RAM,
+// then the ROMs, each to its last offset.
 #[test]
-fn poke_writes_a_cpcs_ram_by_its_own_addresses() {
+fn machine_open_lists_the_memories_a_location_names() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    for (machine, memories) in [
+        (
+            "cpc6128",
+            json!([
+                { "name": "ram", "last": "&1FFFF" },
+                { "name": "lower rom", "last": "&3FFF" },
+                { "name": "upper rom 0", "last": "&3FFF" },
+                { "name": "upper rom 7", "last": "&3FFF" },
+            ]),
+        ),
+        (
+            "cpc464",
+            json!([
+                { "name": "ram", "last": "&FFFF" },
+                { "name": "lower rom", "last": "&3FFF" },
+                { "name": "upper rom 0", "last": "&3FFF" },
+            ]),
+        ),
+        (
+            "spectrum48",
+            json!([
+                { "name": "ram", "last": "&BFFF" },
+                { "name": "rom", "last": "&3FFF" },
+            ]),
+        ),
+        (
+            "spectrumplus2",
+            json!([
+                { "name": "ram", "last": "&1FFFF" },
+                { "name": "rom 0", "last": "&3FFF" },
+                { "name": "rom 1", "last": "&3FFF" },
+            ]),
+        ),
+    ] {
+        let opened = session.answer("machine_open", json!({ "machine": machine }));
+        assert_eq!(opened["memories"], memories, "{machine}");
+    }
+}
+
+// The RAM written by location, as peek reads it, whatever is paged in: a
+// CPC's under the lower ROM at &0000, and across the end of the first 64K
+// into the second's first block, which RAM configuration 4 pages in at &4000
+// among the first's blocks 0, 2 and 3 (cpctech's "Ram management"); and a
+// +2's bank 7, which its bank register pages in at &C000.
+#[test]
+fn poke_writes_the_ram_by_location_whatever_is_paged_in() {
     let roms = Roms::programmed("cpc6128.rom", &[0x11]);
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
@@ -2207,16 +2375,20 @@ fn poke_writes_a_cpcs_ram_by_its_own_addresses() {
         session.answer("poke", arguments)
     };
     assert_eq!(
-        poke(&mut session, &handle, json!({ "ram": 0, "bytes": "AA" })),
-        json!({ "ram": "&0000", "length": 1 })
+        poke(
+            &mut session,
+            &handle,
+            json!({ "address": "ram &0000", "bytes": "AA" })
+        ),
+        json!({ "location": "ram &0000", "length": 1 })
     );
     assert_eq!(
         poke(
             &mut session,
             &handle,
-            json!({ "ram": "&FFFF", "bytes": "BB CC DD" })
+            json!({ "address": "ram #FFFF", "bytes": "BB CC DD" })
         ),
-        json!({ "ram": "&FFFF", "length": 3 })
+        json!({ "location": "ram &FFFF", "length": 3 })
     );
     assert_eq!(session.peek(&handle, json!(0), 1), "11");
     session.set(
@@ -2237,8 +2409,8 @@ fn poke_writes_a_cpcs_ram_by_its_own_addresses() {
             &journal["entries"][2]["arguments"]
         ),
         (
-            &json!({ "ram": "&0000", "bytes": "AA" }),
-            &json!({ "ram": "&FFFF", "bytes": "BB CC DD" })
+            &json!({ "address": "ram &0000", "bytes": "AA" }),
+            &json!({ "address": "ram &FFFF", "bytes": "BB CC DD" })
         )
     );
     let refused = |session: &mut Session, handle: &str, arguments: Value| {
@@ -2250,73 +2422,65 @@ fn poke_writes_a_cpcs_ram_by_its_own_addresses() {
         refused(
             &mut session,
             &handle,
-            json!({ "ram": "&1FFFF", "bytes": "0102" })
+            json!({ "address": "ram &1FFFF", "bytes": "0102" })
         ),
-        "2 bytes from &1FFFF run past &1FFFF, the end of the RAM; give at most 1 from there"
+        "2 bytes from ram &1FFFF run past ram &1FFFF, the end of ram; give at most 1 from there"
     );
     assert_eq!(
         refused(
             &mut session,
             &handle,
-            json!({ "ram": 0, "bytes": "00".repeat(4097) })
+            json!({ "address": "ram &0000", "bytes": "00".repeat(4097) })
         ),
         "give 1 to 4096 bytes, not 4097"
     );
-    let either = "give address or ram, exactly one: {\"address\": \"&C000\"} writes as the \
-                  processor does, through the banking, and {\"ram\": \"&1C000\"} writes a CPC's \
-                  RAM by its own addresses";
-    assert_eq!(
-        refused(&mut session, &handle, json!({ "bytes": "00" })),
-        either
-    );
     assert_eq!(
         refused(
             &mut session,
             &handle,
-            json!({ "address": 0, "ram": 0, "bytes": "00" })
+            json!({ "address": "upper rom 7 &0000", "bytes": "00" })
         ),
-        either
+        "upper rom 7 is a ROM, which a write leaves as it was; give a location in ram, or an \
+         address, which a CPC writes to the RAM beneath its ROMs"
     );
-    for (ram, bytes) in [("&0000", "AA"), ("&1FFFF", "00")] {
+    for (location, bytes) in [("ram &0000", "AA"), ("ram &1FFFF", "00")] {
         assert_eq!(
-            session.answer("peek", json!({ "handle": handle, "ram": ram }))["bytes"],
+            session.answer("peek", json!({ "handle": handle, "address": location }))["bytes"],
             bytes
         );
     }
-    let cpc464 = session.open("cpc464");
+    let plus2 = session.open("spectrumplus2");
     assert_eq!(
         refused(
             &mut session,
-            &cpc464,
-            json!({ "ram": "&10000", "bytes": "00" })
+            &plus2,
+            json!({ "address": "rom 1 &0000", "bytes": "00" })
         ),
-        "ram &10000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
+        "rom 1 is a ROM, which a write leaves as it was; give a location in ram"
     );
-    let spectrum = session.open("spectrum48");
-    assert_eq!(
-        refused(
-            &mut session,
-            &spectrum,
-            json!({ "ram": "&4000", "bytes": "00" })
-        ),
-        "ram names a CPC's RAM by its own addresses; a Spectrum's RAM is at &4000 to &FFFF, so \
-         write it with address"
+    poke(
+        &mut session,
+        &plus2,
+        json!({ "address": "ram &1C000", "bytes": "77" }),
     );
+    assert_eq!(session.peek(&plus2, json!("&C000"), 1), "00");
+    session.set(&plus2, json!({ "bank_register": 7 }));
+    assert_eq!(session.peek(&plus2, json!("&C000"), 1), "77");
 }
 
-// A CPC's answer to an address names the memory its first byte was in, as a
-// match names it: the lower ROM at &0000 while it is enabled; at &C000 the
-// upper ROM selected, AMSDOS at 7, or ROM 0 for one not fitted, since "BASIC
-// will be selected if an attempt is made to select a rom which is not
-// connected" (cpctech's "Expansion ROM Selection",
+// An answer to an address gives the location its first byte was at, as a
+// match gives it, unless the address can reach no other byte. On a 6128 any
+// address can: the lower ROM at &0000 while it is enabled; at &C000 the upper
+// ROM selected, AMSDOS at 7, or ROM 0 for one not fitted, since "BASIC will
+// be selected if an attempt is made to select a rom which is not connected"
+// (cpctech's "Expansion ROM Selection",
 // https://web.archive.org/web/20190604090025/http://cpctech.cpc-live.com/docs/exprom.html);
 // and at &4000 the second 64K's block 3 under RAM configuration 7, and the
 // first 64K's block 3 under configuration 3 (cpctech's "Ram management"). A
-// write under a ROM reaches the RAM at its own address, and configuration 0
-// holds every block at its own, so neither names one; nor does a Spectrum,
-// whose memory is never paged.
+// 464 pages only its ROMs, which answer reads; a +2 holds banks 5 and 2 at
+// &4000 and &8000 whatever it pages; a 48K pages nothing.
 #[test]
-fn peek_and_poke_at_an_address_name_the_memory_they_reach() {
+fn peek_and_poke_at_an_address_give_the_location_where_it_can_change() {
     let roms = Roms::programmed("cpc6128.rom", &[0x11]);
     let mut session = Session::start(&roms);
     let cpc = session.open("cpc6128");
@@ -2327,7 +2491,7 @@ fn peek_and_poke_at_an_address_name_the_memory_they_reach() {
     };
     assert_eq!(
         at(&mut session, &cpc, "peek", json!({ "address": 0 })),
-        json!({ "address": "&0000", "rom": "lower", "bytes": "11" })
+        json!({ "address": "&0000", "location": "lower rom &0000", "bytes": "11" })
     );
     assert_eq!(
         at(
@@ -2336,16 +2500,20 @@ fn peek_and_poke_at_an_address_name_the_memory_they_reach() {
             "poke",
             json!({ "address": 0, "bytes": "AA" })
         ),
-        json!({ "address": "&0000", "length": 1 })
+        json!({ "address": "&0000", "location": "ram &0000", "length": 1 })
     );
-    for (number, rom) in [(0, "upper 0"), (7, "upper 7"), (5, "upper 0")] {
+    for (number, location) in [
+        (0, "upper rom 0 &0000"),
+        (7, "upper rom 7 &0000"),
+        (5, "upper rom 0 &0000"),
+    ] {
         session.set(
             &cpc,
             json!({ "gate_array.upper_rom_enabled": true, "upper_rom_number": number }),
         );
         assert_eq!(
-            at(&mut session, &cpc, "peek", json!({ "address": "&C000" }))["rom"],
-            rom
+            at(&mut session, &cpc, "peek", json!({ "address": "&C000" }))["location"],
+            location
         );
     }
     session.set(
@@ -2363,31 +2531,77 @@ fn peek_and_poke_at_an_address_name_the_memory_they_reach() {
             "poke",
             json!({ "address": "&421E", "bytes": "5A" })
         ),
-        json!({ "address": "&421E", "ram": "&1C21E", "length": 1 })
+        json!({ "address": "&421E", "location": "ram &1C21E", "length": 1 })
     );
     assert_eq!(
         at(&mut session, &cpc, "peek", json!({ "address": "&421E" })),
-        json!({ "address": "&421E", "ram": "&1C21E", "bytes": "5A" })
+        json!({ "address": "&421E", "location": "ram &1C21E", "bytes": "5A" })
     );
     session.set(&cpc, json!({ "mmr": 0xC3 }));
     assert_eq!(
-        at(&mut session, &cpc, "peek", json!({ "address": "&4000" }))["ram"],
-        "&C000"
+        at(&mut session, &cpc, "peek", json!({ "address": "&4000" }))["location"],
+        "ram &C000"
     );
     session.set(&cpc, json!({ "mmr": 0xC0 }));
     assert_eq!(
         at(&mut session, &cpc, "peek", json!({ "address": "&421E" })),
-        json!({ "address": "&421E", "bytes": "00" })
+        json!({ "address": "&421E", "location": "ram &421E", "bytes": "00" })
     );
-    let spectrum = session.open("spectrum48");
+    let cpc464 = session.open("cpc464");
+    for (tool, arguments, location) in [
+        ("peek", json!({ "address": 0 }), json!("lower rom &0000")),
+        ("peek", json!({ "address": "&BFFF" }), Value::Null),
+        ("peek", json!({ "address": "&4000" }), Value::Null),
+        ("poke", json!({ "address": 0, "bytes": "AA" }), Value::Null),
+        (
+            "poke",
+            json!({ "address": "&C000", "bytes": "AA" }),
+            Value::Null,
+        ),
+    ] {
+        let answer = at(&mut session, &cpc464, tool, arguments.clone());
+        assert_eq!(answer["location"], location, "{tool} {arguments}");
+    }
+    session.set(&cpc464, json!({ "gate_array.upper_rom_enabled": false }));
     assert_eq!(
-        at(&mut session, &spectrum, "peek", json!({ "address": 0 }))
+        at(&mut session, &cpc464, "peek", json!({ "address": "&C000" }))["location"],
+        "ram &C000"
+    );
+    let plus2 = session.open("spectrumplus2");
+    for (tool, arguments, location) in [
+        ("peek", json!({ "address": 0 }), json!("rom 0 &0000")),
+        (
+            "poke",
+            json!({ "address": "&3FFF", "bytes": "AA" }),
+            json!("rom 0 &3FFF"),
+        ),
+        ("peek", json!({ "address": "&4000" }), Value::Null),
+        (
+            "poke",
+            json!({ "address": "&BFFF", "bytes": "AA" }),
+            Value::Null,
+        ),
+        ("peek", json!({ "address": "&C000" }), json!("ram &0000")),
+    ] {
+        let answer = at(&mut session, &plus2, tool, arguments.clone());
+        assert_eq!(answer["location"], location, "{tool} {arguments}");
+    }
+    let spectrum = session.open("spectrum48");
+    for address in [0, 0x4000, 0xFFFF] {
+        assert_eq!(
+            at(
+                &mut session,
+                &spectrum,
+                "peek",
+                json!({ "address": address })
+            )
             .as_object()
             .unwrap()
             .keys()
             .collect::<Vec<_>>(),
-        ["address", "bytes"]
-    );
+            ["address", "bytes"]
+        );
+    }
 }
 
 // A read may start at the address SP or PC holds as it is made, and runs on
@@ -2535,14 +2749,16 @@ fn find_searches_memory_as_the_processor_reads_it() {
     );
 }
 
-// With ram, a 6128's RAM is searched by its own addresses, whatever is paged
-// in: beneath the enabled lower ROM, and on into the second 64K, whose last
-// byte ends the search unless to ends it sooner. Configuration 4 puts that
-// 64K's first block at &4000, and 7 its last ("Ram management", cpctech).
-// With the ROMs disabled and configuration 0, the base 64K is what the
-// processor reads, and a search of either finds the same.
+// By location, a 6128's RAM is searched whatever is paged in: beneath the
+// enabled lower ROM, and on into the second 64K, whose last byte ends the
+// search unless to ends it sooner. Configuration 4 puts that 64K's first
+// block at &4000, and 7 its last ("Ram management", cpctech). With the ROMs
+// disabled and configuration 0, the base 64K is what the processor reads,
+// and a search of either finds the same. A +2's bank 7 is searched while
+// bank 0 stands at &C000, and a location as to alone starts the search at
+// the first of its memory.
 #[test]
-fn find_searches_a_cpcs_ram_by_its_own_addresses() {
+fn find_searches_a_memory_by_location_whatever_is_paged_in() {
     let roms = Roms::programmed("cpc6128.rom", &REFERRING[..3]);
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
@@ -2553,48 +2769,101 @@ fn find_searches_a_cpcs_ram_by_its_own_addresses() {
     session.set(&handle, json!({ "mmr": 0xC7 }));
     session.poke(&handle, json!("&7FFD"), "CD6F14");
     session.set(&handle, json!({ "mmr": 0xC0 }));
-    let mut find = |arguments: Value| {
+    let find = |session: &mut Session, handle: &str, arguments: Value| {
         let mut arguments = arguments;
         arguments["handle"] = json!(handle);
         session.answer("find", arguments)
     };
     assert_eq!(
-        find(json!({ "bytes": "CD 6F 14", "to": "&3FFF" })),
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "to": "&3FFF" })
+        ),
         json!({ "addresses": ["&0000"], "count": 1 })
     );
     assert_eq!(
-        find(json!({ "bytes": "CD 6F 14", "ram": 0 })),
-        json!({ "addresses": ["&0010", "&FFFF", "&1FFFD"], "count": 3 })
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "address": "ram &0000" })
+        ),
+        json!({
+            "locations": ["ram &0010", "ram &FFFF", "ram &1FFFD"],
+            "count": 3
+        })
     );
     assert_eq!(
-        find(json!({ "bytes": "CD 6F 14", "ram": "&0011", "to": "&10001" })),
-        json!({ "addresses": ["&FFFF"], "count": 1 })
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "to": "ram &10001" })
+        ),
+        json!({ "locations": ["ram &0010", "ram &FFFF"], "count": 2 })
     );
     assert_eq!(
-        find(json!({ "bytes": "CD 6F 14", "ram": "&0011", "to": "&10000" })),
-        json!({ "addresses": [], "count": 0 })
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "address": "ram &0011", "to": "ram &10000" })
+        ),
+        json!({ "locations": [], "count": 0 })
     );
     let addresses: Vec<Value> = (0x10002..0x10102)
-        .map(|address| json!(format!("&{address:05X}")))
+        .map(|address| json!(format!("ram &{address:05X}")))
         .collect();
     assert_eq!(
-        find(json!({ "bytes": "00", "ram": "&10000" })),
-        json!({ "addresses": addresses, "count": 0x10000 - 5, "next": "&10102" })
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "00", "address": "ram &10000" })
+        ),
+        json!({ "locations": addresses, "count": 0x10000 - 5, "next": "ram &10102" })
+    );
+    assert_eq!(
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "address": "lower rom &0000" })
+        ),
+        json!({ "locations": ["lower rom &0000"], "count": 1 })
     );
     session.set(
         &handle,
         json!({ "gate_array.lower_rom_enabled": false, "gate_array.upper_rom_enabled": false }),
     );
-    let mut find = |arguments: Value| {
-        let mut arguments = arguments;
-        arguments["handle"] = json!(handle);
-        session.answer("find", arguments)
-    };
     let alone = json!({ "addresses": ["&0010"], "count": 1 });
-    assert_eq!(find(json!({ "bytes": "CD 6F 14" })), alone);
     assert_eq!(
-        find(json!({ "bytes": "CD 6F 14", "ram": 0, "to": "&FFFF" })),
+        find(&mut session, &handle, json!({ "bytes": "CD 6F 14" })),
         alone
+    );
+    assert_eq!(
+        find(
+            &mut session,
+            &handle,
+            json!({ "bytes": "CD 6F 14", "address": "ram &0000", "to": "ram &FFFF" })
+        ),
+        json!({ "locations": ["ram &0010"], "count": 1 })
+    );
+    let plus2 = session.open("spectrumplus2");
+    session.set(&plus2, json!({ "bank_register": 7 }));
+    session.poke(&plus2, json!("&D000"), "C9");
+    session.set(&plus2, json!({ "bank_register": 0 }));
+    assert_eq!(
+        find(
+            &mut session,
+            &plus2,
+            json!({ "bytes": "C9", "address": "ram &1C000" })
+        ),
+        json!({ "locations": ["ram &1D000"], "count": 1 })
+    );
+    assert_eq!(
+        find(
+            &mut session,
+            &plus2,
+            json!({ "bytes": "C9", "address": "&C000" })
+        ),
+        json!({ "addresses": [], "count": 0 })
     );
 }
 
@@ -2646,31 +2915,33 @@ fn find_says_what_would_have_worked() {
         refused(json!({ "bytes": "00", "address": "&8000", "to": "&4000" })),
         "to &4000 is below address &8000; give a to of &8000 or above"
     );
+    let either = "an address is a number from 0 to 65535, or hexadecimal from &0000 to &FFFF, \
+                  written with &, #, $ or 0x before it; or a location is a memory's name and an \
+                  offset in it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\"";
     assert_eq!(
         refused(json!({ "bytes": "00", "address": 65536 })),
-        "address 65536 is past &FFFF; an address is a number from 0 to 65535, or hexadecimal \
-         from &0000 to &FFFF, written with &, #, $ or 0x before it"
+        format!("address 65536 is past &FFFF; {either}")
     );
     assert_eq!(
         refused(json!({ "bytes": "00", "to": "cpu.sp" })),
-        "to \"cpu.sp\" is not an address; an address is a number from 0 to 65535, or \
-         hexadecimal from &0000 to &FFFF, written with &, #, $ or 0x before it"
+        format!("to \"cpu.sp\" is not an address; {either}")
     );
     assert_eq!(
         refused(json!({ "bytes": "00", "to": "&10000" })),
-        "to \"&10000\" is not an address; an address is a number from 0 to 65535, or \
-         hexadecimal from &0000 to &FFFF, written with &, #, $ or 0x before it"
+        format!("to \"&10000\" is not an address; {either}")
     );
     assert_eq!(
-        refused(json!({ "bytes": "00", "address": 0, "ram": 0 })),
-        "give address or ram, not both: {\"address\": \"&C000\"} searches as the processor \
-         reads, through the banking and the ROMs, and {\"ram\": \"&1C000\"} searches a CPC's \
-         RAM by its own addresses"
+        refused(json!({ "bytes": "00", "address": 0, "to": "ram &0010" })),
+        "address is an address and the other end a location; give address and to alike, both \
+         addresses or both locations in one memory"
     );
     assert_eq!(
-        refused(json!({ "bytes": "00", "ram": "&4000" })),
-        "ram names a CPC's RAM by its own addresses; a Spectrum's RAM is at &4000 to &FFFF, so \
-         search it with address"
+        refused(json!({ "bytes": "00", "address": "rom &0000", "to": "ram &0010" })),
+        "address is in rom and to in ram; give both in one memory"
+    );
+    assert_eq!(
+        refused(json!({ "bytes": "00", "address": "ram &0010", "to": "ram &000F" })),
+        "to ram &000F is below address ram &0010; give a to of ram &0010 or above"
     );
     let found = session.answer(
         "find",
@@ -2689,43 +2960,15 @@ fn find_says_what_would_have_worked() {
         session.refusal("find", arguments)
     };
     assert_eq!(
-        refused(json!({ "bytes": "00", "ram": "&10000" })),
-        "ram &10000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
+        refused(json!({ "bytes": "00", "address": "ram &10000" })),
+        "address \"ram &10000\" is past ram &FFFF, the end of ram; give an offset of &FFFF or \
+         below"
     );
     assert_eq!(
-        refused(json!({ "bytes": "00", "ram": 0, "to": "&10000" })),
-        "to &10000 is past &FFFF, the end of the RAM; give a to of &FFFF or below"
-    );
-    assert_eq!(
-        refused(json!({ "bytes": "00", "ram": "&1000", "to": "&0FFF" })),
-        "to &0FFF is below ram &1000; give a to of &1000 or above"
-    );
-    assert_eq!(
-        refused(json!({ "bytes": "00", "ram": "&18000", "to": "&17000" })),
-        "ram &18000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
-    );
-    let plain = "to \"&10000\" is not an address; an address is a number from 0 to 65535, or \
-                 hexadecimal from &0000 to &FFFF, written with &, #, $ or 0x before it";
-    assert_eq!(refused(json!({ "bytes": "00", "to": "&10000" })), plain);
-    assert!(
-        refused(json!({ "bytes": "00", "ram": "cpu.pc" })).starts_with(
-            "ram \"cpu.pc\" is not an address in the RAM; an address in the RAM is a number"
-        )
-    );
-    let cpc6128 = session.open("cpc6128");
-    assert_eq!(
-        session.refusal(
-            "find",
-            json!({ "handle": cpc6128, "bytes": "00", "to": "&10000" })
-        ),
-        format!("{plain}; give ram to search a CPC's RAM by its own addresses")
+        refused(json!({ "bytes": "00", "address": "ram &0000", "to": "ram &10000" })),
+        "to \"ram &10000\" is past ram &FFFF, the end of ram; give an offset of &FFFF or below"
     );
 }
-
-const UNCOMPARED: &str = "compare reads a CPC's RAM only; a Spectrum's RAM is at &4000 to &FFFF, so \
-                          peek it there in each machine and compare the bytes, and to compare with \
-                          a state, keep the machine with state_keep, peek it, then state_restore \
-                          the state, peek it again, and state_restore the kept state to go back";
 
 fn compare(session: &mut Session, handle: &str, arguments: Value) -> Value {
     let mut arguments = arguments;
@@ -2739,9 +2982,13 @@ fn uncompared(session: &mut Session, handle: &str, arguments: Value) -> String {
     session.refusal("compare", arguments)
 }
 
-// A CPC's RAM compared by its own addresses, whatever is paged in: under the
-// lower ROM at &0000, and from the end of the base 64K on into the second
-// 64K's first block, which RAM configuration 4 pages in at &4000 ("Ram
+fn difference(location: &str, bytes: &str, against: &str) -> Value {
+    json!({ "location": location, "bytes": bytes, "against": against })
+}
+
+// A CPC's RAM compared by location, whatever is paged in: under the lower
+// ROM at &0000, and from the end of the base 64K on into the second 64K's
+// first block, which RAM configuration 4 pages in at &4000 ("Ram
 // management", cpctech).
 #[test]
 fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
@@ -2749,19 +2996,19 @@ fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
     let before = keep(&mut session, &handle);
-    for (ram, bytes) in [("&0000", "AA00BBCC"), ("&FFFF", "11")] {
+    for (location, bytes) in [("ram &0000", "AA00BBCC"), ("ram &FFFF", "11")] {
         session.answer(
             "poke",
-            json!({ "handle": handle, "ram": ram, "bytes": bytes }),
+            json!({ "handle": handle, "address": location, "bytes": bytes }),
         );
     }
     session.set(&handle, json!({ "mmr": 0xC4 }));
     session.poke(&handle, json!("&4000"), "22");
     let whole = json!({
         "differences": [
-            { "ram": "&0000", "bytes": "AA", "against": "00" },
-            { "ram": "&0002", "bytes": "BBCC", "against": "0000" },
-            { "ram": "&FFFF", "bytes": "1122", "against": "0000" },
+            difference("ram &0000", "AA", "00"),
+            difference("ram &0002", "BBCC", "0000"),
+            difference("ram &FFFF", "1122", "0000"),
         ],
         "count": 5,
     });
@@ -2778,12 +3025,12 @@ fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
         compare(
             &mut session,
             &handle,
-            json!({ "state": before, "ram": "&0003", "to": "&FFFF" })
+            json!({ "state": before, "location": "ram &0003", "to": "ram &FFFF" })
         ),
         json!({
             "differences": [
-                { "ram": "&0003", "bytes": "CC", "against": "00" },
-                { "ram": "&FFFF", "bytes": "11", "against": "00" },
+                difference("ram &0003", "CC", "00"),
+                difference("ram &FFFF", "11", "00"),
             ],
             "count": 2,
         })
@@ -2792,10 +3039,10 @@ fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
         compare(
             &mut session,
             &handle,
-            json!({ "state": before, "ram": "&FFFF", "to": "&1FFFF" })
+            json!({ "state": before, "location": "ram &FFFF", "to": "ram &1FFFF" })
         ),
         json!({
-            "differences": [{ "ram": "&FFFF", "bytes": "1122", "against": "0000" }],
+            "differences": [difference("ram &FFFF", "1122", "0000")],
             "count": 2,
         })
     );
@@ -2803,7 +3050,15 @@ fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
         compare(
             &mut session,
             &handle,
-            json!({ "state": before, "ram": "&1FFFF" })
+            json!({ "state": before, "location": "ram &1FFFF" })
+        ),
+        json!({ "differences": [], "count": 0 })
+    );
+    assert_eq!(
+        compare(
+            &mut session,
+            &handle,
+            json!({ "state": before, "location": "upper rom 7 &0000" })
         ),
         json!({ "differences": [], "count": 0 })
     );
@@ -2817,11 +3072,50 @@ fn compare_lists_where_a_cpcs_ram_differs_from_a_state_kept_from_it() {
         compare(&mut session, &handle, json!({ "state": after })),
         json!({
             "differences": [
-                { "ram": "&0000", "bytes": "00", "against": "AA" },
-                { "ram": "&0002", "bytes": "0000", "against": "BBCC" },
-                { "ram": "&FFFF", "bytes": "0000", "against": "1122" },
+                difference("ram &0000", "00", "AA"),
+                difference("ram &0002", "0000", "BBCC"),
+                difference("ram &FFFF", "0000", "1122"),
             ],
             "count": 5,
+        })
+    );
+}
+
+// A Spectrum's RAM compared from its first byte, a 48K's at &4000 and a
+// +2's bank 0, on to its last, a +2's eight banks in order, so that bank 7
+// is compared while bank 0 stands at &C000.
+#[test]
+fn compare_lists_where_a_spectrums_ram_differs_bank_by_bank() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    let spectrum = session.open("spectrum48");
+    let before = keep(&mut session, &spectrum);
+    session.poke(&spectrum, json!("&4000"), "48");
+    session.poke(&spectrum, json!("&FFFF"), "FF");
+    assert_eq!(
+        compare(&mut session, &spectrum, json!({ "state": before })),
+        json!({
+            "differences": [
+                difference("ram &0000", "48", "00"),
+                difference("ram &BFFF", "FF", "00"),
+            ],
+            "count": 2,
+        })
+    );
+    let plus2 = session.open("spectrumplus2");
+    let before = keep(&mut session, &plus2);
+    session.set(&plus2, json!({ "bank_register": 7 }));
+    session.poke(&plus2, json!("&C123"), "77");
+    session.set(&plus2, json!({ "bank_register": 0 }));
+    session.poke(&plus2, json!("&8000"), "22");
+    assert_eq!(
+        compare(&mut session, &plus2, json!({ "state": before })),
+        json!({
+            "differences": [
+                difference("ram &8000", "22", "00"),
+                difference("ram &1C123", "77", "00"),
+            ],
+            "count": 2,
         })
     );
 }
@@ -2836,12 +3130,15 @@ fn compare_lists_the_first_256_runs_and_2048_bytes_and_says_where_the_rest_begin
     session.poke(&handle, json!("&8000"), &"FF".repeat(3000));
     session.poke(&handle, json!("&9000"), &"FF".repeat(2048));
     session.poke(&handle, json!("&9801"), "FF");
+    let at = |offset: u16| format!("ram &{offset:04X}");
     let runs = |from: u16, runs: u16| -> Vec<Value> {
         (0..runs)
-            .map(|run| json!({ "ram": ampersand(from + 2 * run), "bytes": "FF", "against": "00" }))
+            .map(|run| difference(&at(from + 2 * run), "FF", "00"))
             .collect()
     };
-    let filled = |ram: &str, bytes: usize| json!({ "ram": ram, "bytes": "FF".repeat(bytes), "against": "00".repeat(bytes) });
+    let filled = |location: &str, bytes: usize| {
+        difference(location, &"FF".repeat(bytes), &"00".repeat(bytes))
+    };
     let mut compare = |arguments: Value| {
         let mut arguments = arguments;
         arguments["state"] = json!(before);
@@ -2849,53 +3146,57 @@ fn compare_lists_the_first_256_runs_and_2048_bytes_and_says_where_the_rest_begin
     };
     assert_eq!(
         compare(json!({})),
-        json!({ "differences": runs(0x4000, 256), "count": 300 + 3000 + 2048 + 1, "next": "&4200" })
+        json!({ "differences": runs(0x4000, 256), "count": 300 + 3000 + 2048 + 1, "next": "ram &4200" })
     );
     assert_eq!(
-        compare(json!({ "ram": "&4200", "to": "&7FFF" })),
+        compare(json!({ "location": "ram &4200", "to": "ram &7FFF" })),
         json!({ "differences": runs(0x4200, 44), "count": 44 })
     );
     assert_eq!(
-        compare(json!({ "ram": "&8000", "to": "&8FFF" })),
-        json!({ "differences": [filled("&8000", 2048)], "count": 3000, "next": "&8800" })
+        compare(json!({ "location": "ram &8000", "to": "ram &8FFF" })),
+        json!({ "differences": [filled("ram &8000", 2048)], "count": 3000, "next": "ram &8800" })
     );
     assert_eq!(
-        compare(json!({ "ram": "&8800", "to": "&8FFF" })),
-        json!({ "differences": [filled("&8800", 952)], "count": 952 })
+        compare(json!({ "location": "ram &8800", "to": "ram &8FFF" })),
+        json!({ "differences": [filled("ram &8800", 952)], "count": 952 })
     );
     assert_eq!(
-        compare(json!({ "ram": "&4256", "to": "&8FFF" })),
+        compare(json!({ "location": "ram &4256", "to": "ram &8FFF" })),
         json!({
             "differences": [
-                { "ram": "&4256", "bytes": "FF", "against": "00" },
-                filled("&8000", 2047),
+                difference("ram &4256", "FF", "00"),
+                filled("ram &8000", 2047),
             ],
             "count": 3001,
-            "next": "&87FF",
+            "next": "ram &87FF",
         })
     );
     assert_eq!(
-        compare(json!({ "ram": "&9000" })),
-        json!({ "differences": [filled("&9000", 2048)], "count": 2049, "next": "&9801" })
+        compare(json!({ "location": "ram &9000" })),
+        json!({ "differences": [filled("ram &9000", 2048)], "count": 2049, "next": "ram &9801" })
     );
     assert_eq!(
-        compare(json!({ "ram": "&9801", "to": "&FFFF" })),
-        json!({ "differences": [{ "ram": "&9801", "bytes": "FF", "against": "00" }], "count": 1 })
+        compare(json!({ "location": "ram &9801", "to": "ram &FFFF" })),
+        json!({ "differences": [difference("ram &9801", "FF", "00")], "count": 1 })
     );
 }
 
-// Each machine's RAM is read by its own addresses, whatever it has paged in.
+// Each machine's memory is read by location, whatever it has paged in, and
+// another machine is compared by the memory of the same name, as far as the
+// smaller reaches; but only a machine that lays its memory out alike, so
+// that a location names the same byte in both: a 48K's ram &0000 is its
+// &4000, and a +2's its bank 0.
 #[test]
-fn compare_lists_where_two_cpcs_rams_differ_as_they_stand() {
+fn compare_lists_where_two_machines_memories_differ_as_they_stand() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let first = session.open("cpc6128");
     let second = session.open("cpc6128");
     let cpc464 = session.open("cpc464");
-    for (handle, ram, bytes) in [(&first, "&FFFF", "1122"), (&second, "&4100", "33")] {
+    for (handle, location, bytes) in [(&first, "ram &FFFF", "1122"), (&second, "ram &4100", "33")] {
         session.answer(
             "poke",
-            json!({ "handle": handle, "ram": ram, "bytes": bytes }),
+            json!({ "handle": handle, "address": location, "bytes": bytes }),
         );
     }
     session.set(&second, json!({ "mmr": 0xC4 }));
@@ -2903,8 +3204,8 @@ fn compare_lists_where_two_cpcs_rams_differ_as_they_stand() {
         compare(&mut session, &first, json!({ "other": second })),
         json!({
             "differences": [
-                { "ram": "&4100", "bytes": "00", "against": "33" },
-                { "ram": "&FFFF", "bytes": "1122", "against": "0000" },
+                difference("ram &4100", "00", "33"),
+                difference("ram &FFFF", "1122", "0000"),
             ],
             "count": 3,
         })
@@ -2913,8 +3214,8 @@ fn compare_lists_where_two_cpcs_rams_differ_as_they_stand() {
         compare(&mut session, &second, json!({ "other": first })),
         json!({
             "differences": [
-                { "ram": "&4100", "bytes": "33", "against": "00" },
-                { "ram": "&FFFF", "bytes": "0000", "against": "1122" },
+                difference("ram &4100", "33", "00"),
+                difference("ram &FFFF", "0000", "1122"),
             ],
             "count": 3,
         })
@@ -2925,41 +3226,61 @@ fn compare_lists_where_two_cpcs_rams_differ_as_they_stand() {
     );
     assert_eq!(
         compare(&mut session, &first, json!({ "other": cpc464 })),
-        json!({ "differences": [{ "ram": "&FFFF", "bytes": "11", "against": "00" }], "count": 1 })
+        json!({ "differences": [difference("ram &FFFF", "11", "00")], "count": 1 })
     );
     assert_eq!(
         compare(&mut session, &cpc464, json!({ "other": first })),
-        json!({ "differences": [{ "ram": "&FFFF", "bytes": "00", "against": "11" }], "count": 1 })
+        json!({ "differences": [difference("ram &FFFF", "00", "11")], "count": 1 })
     );
     assert_eq!(
         uncompared(
             &mut session,
             &first,
-            json!({ "other": cpc464, "to": "&10000" })
+            json!({ "other": cpc464, "to": "ram &10000" })
         ),
-        "to &10000 is past &FFFF, the end of the smaller RAM; give a to of &FFFF or below"
+        "to ram &10000 is past ram &FFFF, the end of the smaller ram; give a to of ram &FFFF or \
+         below"
     );
     assert_eq!(
         uncompared(
             &mut session,
-            &cpc464,
-            json!({ "other": first, "ram": "&10000" })
+            &first,
+            json!({ "other": cpc464, "location": "upper rom 7 &0000" })
         ),
-        "ram &10000 is past &FFFF, the end of the smaller RAM; give a ram of &FFFF or below"
+        format!(
+            "other {cpc464} is a cpc464, which has no upper rom 7; give other a machine that has \
+             it"
+        )
     );
-    let spectrum = session.open("spectrum48");
+    let forty_eight = session.open("spectrum48");
+    let plus2 = session.open("spectrumplus2");
+    for (handle, other, machine) in [
+        (&forty_eight, &plus2, "spectrumplus2"),
+        (&plus2, &forty_eight, "spectrum48"),
+        (&first, &forty_eight, "spectrum48"),
+        (&forty_eight, &cpc464, "cpc464"),
+    ] {
+        let this = handle.rsplit_once('-').unwrap().0;
+        assert_eq!(
+            uncompared(&mut session, handle, json!({ "other": other })),
+            format!(
+                "other {other} is a {machine}, whose memory a location reaches otherwise than a \
+                 {this}'s; give other a CPC to compare a CPC with, or a Spectrum of the same model"
+            )
+        );
+    }
+    let other_plus2 = session.open("spectrumplus2");
+    session.set(&plus2, json!({ "bank_register": 3 }));
+    session.poke(&plus2, json!("&FFFF"), "33");
     assert_eq!(
-        uncompared(&mut session, &first, json!({ "other": spectrum })),
-        format!("other {spectrum} is a spectrum48; give other a CPC's handle")
-    );
-    assert_eq!(
-        uncompared(&mut session, &spectrum, json!({ "other": first })),
-        UNCOMPARED
+        compare(&mut session, &other_plus2, json!({ "other": plus2 })),
+        json!({ "differences": [difference("ram &FFFF", "00", "33")], "count": 1 })
     );
     assert_eq!(
         uncompared(&mut session, &first, json!({ "other": "cpc6128-9" })),
         format!(
-            "no machine has the handle cpc6128-9; open handles: {first}, {second}, {cpc464}, {spectrum}"
+            "no machine has the handle cpc6128-9; open handles: {first}, {second}, {cpc464}, \
+             {forty_eight}, {plus2}, {other_plus2}"
         )
     );
 }
@@ -2971,8 +3292,8 @@ fn compare_says_what_would_have_worked() {
     let handle = session.open("cpc6128");
     let other = session.open("cpc6128");
     let either = "give state or other, exactly one: {\"state\": \"state-1\"} compares with a \
-                  state kept from this machine, and {\"other\": \"cpc6128-2\"} with another CPC as \
-                  it stands";
+                  state kept from this machine, and {\"other\": \"cpc6128-2\"} with another \
+                  machine as it stands";
     assert_eq!(uncompared(&mut session, &handle, json!({})), either);
     assert_eq!(
         uncompared(
@@ -3002,53 +3323,40 @@ fn compare_says_what_would_have_worked() {
         uncompared(
             &mut session,
             &handle,
-            json!({ "state": state, "ram": "&1000", "to": "&0FFF" })
+            json!({ "state": state, "location": "ram &1000", "to": "ram &0FFF" })
         ),
-        "to &0FFF is below ram &1000; give a to of &1000 or above"
+        "to ram &0FFF is below location ram &1000; give a to of ram &1000 or above"
     );
-    assert!(
+    assert_eq!(
         uncompared(
             &mut session,
             &handle,
-            json!({ "state": state, "ram": "&20000" })
-        )
-        .starts_with(
-            "ram \"&20000\" is not an address in the RAM; an address in the RAM is a number from \
-             0 to 131071"
-        )
+            json!({ "state": state, "location": "ram &1000", "to": "lower rom &3FFF" })
+        ),
+        "location is in ram and to in lower rom; give both in one memory"
     );
-    assert!(
+    assert_eq!(
         uncompared(
             &mut session,
             &handle,
-            json!({ "state": state, "to": "cpu.pc" })
-        )
-        .starts_with("to \"cpu.pc\" is not an address in the RAM")
-    );
-    let cpc464 = session.open("cpc464");
-    let state = keep(&mut session, &cpc464);
-    assert_eq!(
-        uncompared(
-            &mut session,
-            &cpc464,
-            json!({ "state": state, "ram": "&10000" })
+            json!({ "state": state, "location": "ram &20000" })
         ),
-        "ram &10000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
+        "location \"ram &20000\" is past ram &1FFFF, the end of ram; give an offset of &1FFFF or \
+         below"
     );
-    assert_eq!(
-        uncompared(
-            &mut session,
-            &cpc464,
-            json!({ "state": state, "to": "&1FFFF" })
-        ),
-        "to &1FFFF is past &FFFF, the end of the RAM; give a to of &FFFF or below"
-    );
-    let spectrum = session.open("spectrum48");
-    let state = keep(&mut session, &spectrum);
-    assert_eq!(
-        uncompared(&mut session, &spectrum, json!({ "state": state })),
-        UNCOMPARED
-    );
+    for (named, given) in [("location", "&1000"), ("to", "cpu.pc")] {
+        assert_eq!(
+            uncompared(
+                &mut session,
+                &handle,
+                json!({ "state": state, named: given })
+            ),
+            format!(
+                "{named} \"{given}\" is not a location; a location is a memory's name and an \
+                 offset in it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
+            )
+        );
+    }
 }
 
 // A snapshot of version 1, laid out by "Snapshot (.SNA) file format" (Kevin
@@ -3376,6 +3684,170 @@ fn a_spectrum_opens_from_its_snapshot() {
     assert_eq!(session.peek(&handle, json!("&8000"), 1), "C9");
 }
 
+// A Spectrum's snapshot is read by its name's extension, as the emulator's
+// command line reads one, whatever the name's case: "World of Spectrum's
+// archive names most of its snapshots GAME.Z80 and some game.z80" (its
+// cli/main.c, has_extension). Each reader says what is wrong in words of its
+// own (spectrum_snapshot.c), so a file too short for any of them shows which
+// one read it.
+#[test]
+fn a_spectrum_reads_a_snapshot_by_its_names_extension() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    let z80 = "is shorter than the format's thirty-byte header";
+    for (name, said) in [
+        (
+            "short.sna",
+            "is not 49179 bytes, which is the only length a 48K snapshot has",
+        ),
+        ("short.z80", z80),
+        ("upper.Z80", z80),
+        (
+            "short.szx",
+            "is shorter than the format's eight-byte header",
+        ),
+    ] {
+        let path = roms.write(name, b"short");
+        let refused = session.refusal(
+            "machine_open",
+            json!({ "machine": "spectrum48", "snapshot": path }),
+        );
+        assert!(
+            refused.starts_with(&format!("{} {said}; ", path.display())),
+            "{refused}"
+        );
+    }
+    let forty_eight = roms.write("48.sna", &spectrum_snapshot());
+    let refused = session.refusal(
+        "machine_open",
+        json!({ "machine": "spectrumplus2", "snapshot": forty_eight }),
+    );
+    assert_eq!(
+        refused,
+        format!(
+            "{} is a 48K snapshot, and this machine is a +2; a spectrumplus2 opens a 128K .sna \
+             snapshot of 131103 or 147487 bytes, a .z80 or a .szx, told apart by the file name's \
+             extension",
+            forty_eight.display()
+        )
+    );
+}
+
+// A Spectrum's snapshot is written as an SNA, so a name the reader would take
+// for another format is refused before anything is written, as the
+// emulator's command line refuses it: "--save writes an SNA, and %s would
+// read %s back as another format" (its cli/main.c). A CPC reads every
+// snapshot as an SNA, whatever its name.
+#[test]
+fn a_spectrum_saves_no_snapshot_under_another_formats_name() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    for machine in ["spectrum48", "spectrumplus2"] {
+        let handle = session.open(machine);
+        for (name, format) in [("saved.z80", "z80"), ("saved.SZX", "szx")] {
+            let path = roms.0.join(name);
+            assert_eq!(
+                session.refusal("snapshot_save", json!({ "handle": handle, "path": path })),
+                format!(
+                    "snapshot_save writes a .sna, and machine_open would read {} back as a \
+                     .{format}; give a path ending .sna",
+                    path.display()
+                )
+            );
+            assert!(!path.exists(), "{name}");
+        }
+    }
+    let cpc = session.open("cpc464");
+    let path = roms.0.join("cpc.z80");
+    session.answer("snapshot_save", json!({ "handle": cpc, "path": path }));
+    session.open_from("cpc464", &path);
+}
+
+// A 128K snapshot is a 48K one's header and three banks, 5, 2 and the one
+// paged at &C000, then "PC", "port 0x7ffd setting" and "TR-DOS rom paged (1)
+// or not (0)", then "remaining RAM banks in ascending order", 131103 bytes,
+// or 147487 where the bank paged is 5 or 2, when "the bank is actually
+// included twice" ("Emulator file formats", World of Spectrum FAQ,
+// https://worldofspectrum.org/faq/reference/formats.htm).
+#[test]
+fn a_plus2_saves_its_banks_where_the_128k_format_lays_them_and_opens_them_again() {
+    let roms = Roms::programmed("spectrumplus2-0.rom", &[DI, HALT]);
+    let mut session = Session::start(&roms);
+    let handle = session.open("spectrumplus2");
+    session.step(&handle, 1);
+    for bank in 0..8u8 {
+        session.set(&handle, json!({ "bank_register": bank }));
+        session.poke(&handle, json!("&C000"), &digit_pairs(&[0xB0 + bank]));
+    }
+    session.set(&handle, json!({ "bank_register": 0x13 }));
+    let path = roms.0.join("plus2.sna");
+    session.answer("snapshot_save", json!({ "handle": handle, "path": path }));
+    let saved = fs::read(&path).expect("the snapshot");
+    assert_eq!(saved.len(), 131103);
+    let first = |bank: usize| saved[27 + bank * 0x4000];
+    assert_eq!([first(0), first(1), first(2)], [0xB5, 0xB2, 0xB3]);
+    let after = 27 + 3 * 0x4000;
+    assert_eq!(saved[after..after + 4], [0x01, 0x00, 0x13, 0x00]);
+    let rest: Vec<u8> = (0..5)
+        .map(|bank| saved[after + 4 + bank * 0x4000])
+        .collect();
+    assert_eq!(rest, [0xB0, 0xB1, 0xB4, 0xB6, 0xB7]);
+    let opened = session.open_from("spectrumplus2", &path);
+    assert_eq!(session.inspect(&opened, "bank_register"), 0x13);
+    assert_eq!(session.inspect(&opened, "cpu.pc"), 1);
+    for bank in 0..8u8 {
+        session.set(&opened, json!({ "bank_register": bank }));
+        let peeked = session.peek(&opened, json!("&C000"), 1);
+        assert_eq!(peeked, digit_pairs(&[0xB0 + bank]), "bank {bank}");
+    }
+    session.set(&handle, json!({ "bank_register": 0x15 }));
+    let twice = roms.0.join("twice.sna");
+    session.answer("snapshot_save", json!({ "handle": handle, "path": twice }));
+    assert_eq!(fs::read(&twice).expect("the snapshot").len(), 147487);
+}
+
+// No snapshot keeps whether the processor is halted, and the emulator writes
+// a halted one's program counter at its HALT, so that "the HALT runs again on
+// restore and halts the processor where it was" (its z80.h,
+// z80_resume_address).
+#[test]
+fn a_machine_saved_halted_halts_again_when_read() {
+    for (file, name) in [
+        ("cpc6128.rom", "cpc6128"),
+        ("spectrum48.rom", "spectrum48"),
+        ("spectrumplus2-0.rom", "spectrumplus2"),
+    ] {
+        let roms = Roms::programmed(file, &[DI, HALT]);
+        let mut session = Session::start(&roms);
+        let handle = session.open(name);
+        session.step(&handle, 2);
+        assert_eq!(session.inspect(&handle, "cpu.halted"), true, "{name}");
+        if name == "spectrum48" {
+            session.set(&handle, json!({ "cpu.sp": 0x8000 }));
+        }
+        let path = roms.0.join("halted.sna");
+        session.answer("snapshot_save", json!({ "handle": handle, "path": path }));
+        let opened = session.open_from(name, &path);
+        assert_eq!(
+            (
+                session.inspect(&opened, "cpu.pc"),
+                session.inspect(&opened, "cpu.halted")
+            ),
+            (json!(1), json!(false)),
+            "{name}"
+        );
+        session.step(&opened, 1);
+        assert_eq!(
+            (
+                session.inspect(&opened, "cpu.pc"),
+                session.inspect(&opened, "cpu.halted")
+            ),
+            (json!(2), json!(true)),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_snapshot_the_machine_cannot_take_is_refused_with_what_it_can() {
     let roms = Roms::all();
@@ -3412,8 +3884,9 @@ fn a_snapshot_the_machine_cannot_take_is_refused_with_what_it_can() {
             json!({ "machine": "spectrum48", "snapshot": six_one_two_eight })
         ),
         format!(
-            "{} is not a file of at most 49179 bytes; a spectrum48 opens a 48K .sna snapshot of \
-             49179 bytes",
+            "{} is not 49179 bytes, which is the only length a 48K snapshot has; a spectrum48 \
+             opens a 48K .sna snapshot of 49179 bytes, a .z80 or a .szx, told apart by the file \
+             name's extension",
             six_one_two_eight.display()
         )
     );
@@ -4111,9 +4584,9 @@ fn what_capture_takes_is_said_when_it_is_given_otherwise() {
                          of the two: a path names one of the processor's values under cpu, such \
                          as \"cpu.a\", \"cpu.h\" or \"cpu.ixh\", and a span is {\"address\": \
                          address, \"length\": bytes}, 1 to 64 bytes, 1 if length is not given, \
-                         none past &FFFF; the address may be \"cpu.sp\" or \"cpu.pc\", where the \
-                         register points at the capture, and the span then wraps past &FFFF to \
-                         &0000";
+                         none past &FFFF; the address may be a location, the span then ending \
+                         with its memory, or \"cpu.sp\" or \"cpu.pc\", where the register points \
+                         at the capture, the span then wrapping past &FFFF to &0000";
     let said = |problem: &str| format!("until[0]: capture: {problem}; {capture_forms}; {forms}");
     for (capture, problem) in [
         (
@@ -4187,14 +4660,21 @@ fn what_capture_takes_is_said_when_it_is_given_otherwise() {
             json!({ "memory": [{ "address": 70000 }] }),
             "address 70000 is past &FFFF; an address is a number from 0 to 65535, or hexadecimal \
              from &0000 to &FFFF, written with &, #, $ or 0x before it; \"cpu.sp\" or \"cpu.pc\" \
-             stands for the address the register holds"
+             stands for the address the register holds; or a location is a memory's name and an \
+             offset in it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
                 .to_owned(),
         ),
         (
             json!({ "memory": [{ "address": "cpu.hl" }] }),
             "address \"cpu.hl\" is not an address; an address is a number from 0 to 65535, or \
              hexadecimal from &0000 to &FFFF, written with &, #, $ or 0x before it; \"cpu.sp\" or \
-             \"cpu.pc\" stands for the address the register holds"
+             \"cpu.pc\" stands for the address the register holds; or a location is a memory's \
+             name and an offset in it, in hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
+                .to_owned(),
+        ),
+        (
+            json!({ "memory": [{ "address": "rom &3FFF", "length": 2 }] }),
+            "2 bytes from rom &3FFF run past rom &3FFF, the end of rom; give at most 1 from there"
                 .to_owned(),
         ),
         (
@@ -4476,6 +4956,42 @@ fn a_port_matches_on_the_bits_its_device_decodes() {
         session.inspect(&handle, "cpu.a"),
         "{ran}"
     );
+}
+
+// "A port nothing answers reads the floating bus", and "the read finds
+// whatever the ULA has on its half at that moment — a byte of the screen it
+// is fetching, or the board's 0xFF when it fetches nothing", which changes
+// from one T-state to the next while the picture is drawn, from the first
+// T-state the ULA contends, 14336 after the interrupt on a 48K; "The
+// processor takes the byte on the read's last T-state, so that is where a
+// port is answered" (the emulator's spectrum.h and ula.h, at e2c7278). So the
+// byte a read reports is the one IN A,(n) leaves in A, wherever it lands.
+#[test]
+fn a_port_read_reports_the_byte_the_processor_takes() {
+    let roms = Roms::programmed("spectrum48.rom", &[DI, IN_A_N, 0xFF, JR, 0xFC]);
+    let mut session = Session::start(&roms);
+    let handle = session.open("spectrum48");
+    session.poke(&handle, json!("&4000"), &digit_pairs(&[0x55; 0x1000]));
+    session.poke(&handle, json!("&5000"), &digit_pairs(&[0x55; 0x800]));
+    session.poke(&handle, json!("&5800"), &digit_pairs(&[0x38; 0x300]));
+    session.run(&handle, json!({ "ticks": 14336 }));
+    let reading = json!([{ "in": "&FF", "mask": "&FF", "capture": { "values": ["cpu.a"] } }]);
+    let ran = session.run(&handle, json!({ "ticks": 2000, "gather": reading }));
+    let read: Vec<(u64, u64)> = ran["gathered"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|seen| {
+            (
+                after_ampersand(&seen["value"], 2),
+                seen["captured"]["values"]["cpu.a"].as_u64().expect("A"),
+            )
+        })
+        .collect();
+    assert!(read.iter().all(|(value, a)| value == a), "{read:02X?}");
+    for byte in [0x55, 0x38, 0xFF] {
+        assert!(read.iter().any(|(value, _)| *value == byte), "{read:02X?}");
+    }
 }
 
 // While bits 7 and 6 of the PPI's port C are 1 and 0, "the PSG will take the
@@ -5197,8 +5713,9 @@ fn what_when_takes_is_said_when_it_is_given_otherwise() {
     let mut session = Session::start(&roms);
     let handle = session.open("spectrum48");
     let guard_forms = "when is {\"address\": address, \"bytes\": bytes}: the bytes memory must \
-                       hold from that address, as pairs of hexadecimal digits with ?? for any \
-                       byte, such as \"3B 02\", 1 to 8 bytes, none past &FFFF";
+                       hold from that address or location, as pairs of hexadecimal digits with \
+                       ?? for any byte, such as \"3B 02\", 1 to 8 bytes, none past &FFFF or past \
+                       the location's memory";
     for (when, problem) in [
         (json!("&8000"), "\"&8000\" is not an object"),
         (
@@ -5234,12 +5751,23 @@ fn what_when_takes_is_said_when_it_is_given_otherwise() {
         (
             json!({ "address": 65536, "bytes": "00" }),
             "address 65536 is past &FFFF; an address is a number from 0 to 65535, or hexadecimal \
-             from &0000 to &FFFF, written with &, #, $ or 0x before it",
+             from &0000 to &FFFF, written with &, #, $ or 0x before it; or a location is a \
+             memory's name and an offset in it, in hexadecimal after &, #, $ or 0x, such as \
+             \"ram &1C000\"",
         ),
         (
             json!({ "address": "&FFFF", "bytes": "00 00" }),
             "2 bytes from &FFFF run past &FFFF, the end of the processor's memory; give at most 1 \
              from there",
+        ),
+        (
+            json!({ "address": "rom &3FFF", "bytes": "00 00" }),
+            "2 bytes from rom &3FFF run past rom &3FFF, the end of rom; give at most 1 from there",
+        ),
+        (
+            json!({ "address": "rom 1 &0000", "bytes": "00" }),
+            "address \"rom 1 &0000\" names no memory a spectrum48 has; its memories are \
+             \"ram\", \"rom\"",
         ),
     ] {
         assert_eq!(
@@ -5332,6 +5860,34 @@ fn a_psg_write_changes_by_the_bits_its_register_keeps() {
     assert_eq!(
         gathered(json!({ "psg": 6, "value": "&FF" })),
         [(6, 0xFF, 0x0115)]
+    );
+}
+
+// A +2's PSG is the same chip, and "on a write, 0xFFFD selects a register and
+// 0xBFFD writes it" (the emulator's spectrum.h, at e2c7278): R6 written &1F
+// and then &FF, of which the chip keeps the same five bits (its ay38910.c),
+// so the second write changes nothing. The select writes no register.
+#[test]
+fn a_plus2s_psg_write_is_matched_as_a_cpcs_is() {
+    let program = [
+        DI, LD_BC, 0xFD, 0xFF, LD_A, 6, OUT_C_A[0], OUT_C_A[1], LD_B, 0xBF, LD_A, 0x1F, OUT_C_A[0],
+        OUT_C_A[1], LD_A, 0xFF, OUT_C_A[0], OUT_C_A[1], HALT,
+    ];
+    let roms = Roms::programmed("spectrumplus2-0.rom", &program);
+    let mut session = Session::start(&roms);
+    let mut gathered = |condition: Value| {
+        let handle = session.open("spectrumplus2");
+        let ran = session.run(&handle, json!({ "frames": 1, "gather": [condition] }));
+        assert_eq!(ran["stopped"], "halted", "{ran}");
+        psg_writes(&ran["gathered"])
+    };
+    assert_eq!(
+        gathered(json!({ "psg": 0, "to": 15 })),
+        [(6, 0x1F, 0x000C), (6, 0xFF, 0x0010)]
+    );
+    assert_eq!(
+        gathered(json!({ "psg": 0, "to": 15, "changes": true })),
+        [(6, 0x1F, 0x000C)]
     );
 }
 
@@ -6115,15 +6671,16 @@ fn an_argument_of_the_wrong_kind_is_named() {
 // What a refused condition is told a condition is.
 const CONDITION_FORMS: &str = "a condition is one of {\"execute\": address}, {\"read\": address}, \
                                {\"write\": address}, {\"in\": port, \"mask\": bits}, {\"out\": \
-                               port, \"mask\": bits}, or on a CPC {\"psg\": register} or \
-                               {\"crtc\": register}; port and mask are addresses, mask's set bits \
-                               being those the port's device decodes; all but in and out may add \
-                               \"to\", the last address or register of a range; execute and read \
-                               may add \"memory\": \"ram\" or \"rom\"; all but execute and in may \
-                               add \"value\", a byte, and with it \"value_to\", the last byte of a \
-                               range; write, psg and crtc may add \"changes\": true; any may add \
-                               \"when\", bytes memory must hold for a match; in until and gather, \
-                               any may add \"capture\"";
+                               port, \"mask\": bits}, {\"psg\": register} or {\"crtc\": \
+                               register}; execute, read and write take an address or a location, \
+                               such as \"ram &1C000\"; port and mask are addresses, mask's set \
+                               bits being those the port's device decodes; all but in and out may \
+                               add \"to\", the last address, location or register of a range, a \
+                               location in the same memory as the first; all but execute and in \
+                               may add \"value\", a byte, and with it \"value_to\", the last byte \
+                               of a range; write, psg and crtc may add \"changes\": true; any may \
+                               add \"when\", bytes memory must hold for a match; in until and \
+                               gather, any may add \"capture\"";
 
 // Clients SHOULD follow $ref resolution "when validating tool inputs and
 // outputs against `inputSchema` and `outputSchema`" (2026-07-28, tools), so
@@ -6146,8 +6703,8 @@ fn the_schema_of_a_condition_admits_what_the_server_takes() {
         json!({ "out": "&7F00", "mask": "&C000" }),
         json!({ "psg": 7 }),
         json!({ "psg": 0, "to": 15 }),
-        json!({ "execute": "&0038", "memory": "ram" }),
-        json!({ "read": 1, "to": 2, "memory": "rom" }),
+        json!({ "execute": "rom 1 &15F2" }),
+        json!({ "write": "ram &1C000", "to": "ram &1FFFF" }),
         json!({ "execute": "&0038", "capture": { "values": ["cpu.a"] } }),
         json!({ "write": 1, "capture": { "memory": [{ "address": "&9000", "length": 64 }] } }),
         json!({ "out": "&7F00", "mask": "&C000", "capture": { "values": [], "memory": [{ "address": 0 }] } }),
@@ -6155,7 +6712,7 @@ fn the_schema_of_a_condition_admits_what_the_server_takes() {
         json!({ "crtc": 12 }),
         json!({ "crtc": 0, "to": 31, "value": "&19", "changes": true }),
         json!({ "write": "&C7EC", "value": 6, "changes": true }),
-        json!({ "read": 1, "value": "&20", "value_to": 255, "memory": "ram" }),
+        json!({ "read": "upper rom 7 &0006", "value": "&20", "value_to": 255 }),
         json!({ "out": "&7F00", "mask": "&C000", "value": "&80", "value_to": "&BF" }),
         json!({ "psg": 7, "value": 0, "changes": false }),
         json!({ "write": 1, "capture": { "memory": [
@@ -6164,6 +6721,8 @@ fn the_schema_of_a_condition_admits_what_the_server_takes() {
         ] } }),
         json!({ "write": "&AE1D", "to": "&AE1E", "when": { "address": "&AE1D", "bytes": "3B 02" } }),
         json!({ "in": "&F500", "mask": "&0B00", "when": { "address": 0, "bytes": "??" } }),
+        json!({ "execute": 1, "when": { "address": "ram &1C000", "bytes": "C9" } }),
+        json!({ "execute": 1, "capture": { "memory": [{ "address": "ram &1C000", "length": 2 }] } }),
     ] {
         if let Err(problem) = fitting(&condition) {
             panic!("{condition}: {problem}");
@@ -6182,8 +6741,7 @@ fn the_schema_of_a_condition_admits_what_the_server_takes() {
         json!({ "write": 1, "value": 256 }),
         json!({ "write": 1, "value": 1, "changes": "yes" }),
         json!({ "in": "&F500" }),
-        json!({ "write": 1, "memory": "ram" }),
-        json!({ "execute": 1, "memory": "flash" }),
+        json!({ "execute": 1, "memory": "ram" }),
         json!({ "execute": 1, "capture": {} }),
         json!({ "execute": 1, "capture": { "values": [], "memory": [] } }),
         json!({ "execute": 1, "capture": { "registers": ["hl"] } }),
@@ -6209,45 +6767,77 @@ fn the_schema_of_a_condition_admits_what_the_server_takes() {
 
 // A read that may start where SP or PC points offers them in its schema, and
 // an address that may not, a condition's or find's range among them, offers
-// an address alone.
+// an address or a location; what reads only by location, compare and a
+// screen's base, offers a location alone, and call, which jumps where the
+// processor would, an address alone.
 #[test]
-fn only_a_read_offers_sp_and_pc_as_an_address() {
+fn each_schema_offers_the_forms_its_argument_takes() {
     let roms = Roms::all();
     let tools = tools(&mut Session::start(&roms));
     let registers = json!({ "enum": ["cpu.sp", "cpu.pc"] });
-    let offers = |tool: &str, field: &Value| {
+    let forms = |tool: &str, field: &Value| -> Vec<Value> {
         let schema = input_schema(&tools, tool);
         let name = field["$ref"]
             .as_str()
             .and_then(|reference| reference.strip_prefix("#/$defs/"))
             .expect("a definition named");
-        schema["$defs"][name]["anyOf"]
+        let definition = &schema["$defs"][name];
+        definition["anyOf"]
             .as_array()
-            .expect("the forms of an address")
-            .contains(&registers)
+            .cloned()
+            .unwrap_or_else(|| vec![definition.clone()])
     };
+    let location = |forms: &[Value]| {
+        forms.iter().any(|form| {
+            form["pattern"]
+                .as_str()
+                .is_some_and(|pattern| pattern.contains(" +("))
+        })
+    };
+    let address = |forms: &[Value]| forms.iter().any(|form| form["type"] == "integer");
     let property = |tool: &str, name: &str| input_schema(&tools, tool)["properties"][name].clone();
-    assert!(offers("peek", &property("peek", "address")));
-    assert!(offers("disassemble", &property("disassemble", "address")));
     let run = input_schema(&tools, "run");
-    let span = &run["$defs"]["Capture"]["properties"]["memory"]["items"]["properties"]["address"];
-    assert!(offers("run", span));
-    assert!(!offers("find", &property("find", "address")));
-    let ram = &property("peek", "ram")["anyOf"];
-    assert!(ram.is_array(), "{ram}");
-    for (tool, name) in [
-        ("find", "ram"),
-        ("find", "to"),
-        ("disassemble", "ram"),
-        ("compare", "ram"),
-        ("compare", "to"),
+    let condition = |kind: usize, name: &str| {
+        run["$defs"]["Condition"]["oneOf"][kind]["properties"][name].clone()
+    };
+    let span =
+        run["$defs"]["Capture"]["properties"]["memory"]["items"]["properties"]["address"].clone();
+    let guard = run["$defs"]["Guard"]["properties"]["address"].clone();
+    for (tool, field, offered) in [
+        ("peek", property("peek", "address"), (true, true, true)),
+        (
+            "disassemble",
+            property("disassemble", "address"),
+            (true, true, true),
+        ),
+        ("run", span, (true, true, true)),
+        ("find", property("find", "address"), (true, false, true)),
+        ("find", property("find", "to"), (true, false, true)),
+        ("poke", property("poke", "address"), (true, false, true)),
+        ("run", condition(0, "execute"), (true, false, true)),
+        ("run", condition(2, "to"), (true, false, true)),
+        ("run", guard, (true, false, true)),
+        ("run", condition(3, "in"), (true, false, false)),
+        ("call", property("call", "address"), (true, false, false)),
+        (
+            "compare",
+            property("compare", "location"),
+            (false, false, true),
+        ),
+        ("compare", property("compare", "to"), (false, false, true)),
+        ("screen", property("screen", "base"), (false, false, true)),
     ] {
-        assert_eq!(&property(tool, name)["anyOf"], ram, "{tool} {name}");
+        let forms = forms(tool, &field);
+        assert_eq!(
+            (
+                address(&forms),
+                forms.contains(&registers),
+                location(&forms)
+            ),
+            offered,
+            "{tool} {field}"
+        );
     }
-    assert!(!offers("poke", &property("poke", "address")));
-    assert!(!offers("call", &property("call", "address")));
-    let execute = &run["$defs"]["Condition"]["oneOf"][0]["properties"]["execute"];
-    assert!(!offers("run", execute));
 }
 
 #[test]
@@ -6273,16 +6863,25 @@ fn what_until_and_gather_take_is_said_when_they_are_given_otherwise() {
         refused(&mut session, json!({ "to": 5 })),
         format!("until[1]: {{\"to\":5}} has no kind; {forms}")
     );
+    for (kind, memory) in [("write", "ram"), ("execute", "flash")] {
+        assert_eq!(
+            refused(&mut session, json!({ kind: 5, "memory": memory })),
+            format!(
+                "until[1]: {{\"{kind}\":5,\"memory\":\"{memory}\"}} has memory; to match the bytes \
+                 of one memory, give {kind} and to as locations in it, such as {{\"{kind}\": \"lower \
+                 rom &0000\", \"to\": \"lower rom &3FFF\"}}; {forms}"
+            )
+        );
+    }
     assert_eq!(
-        refused(&mut session, json!({ "write": 5, "memory": "ram" })),
+        refused(
+            &mut session,
+            json!({ "out": "&FE", "mask": 1, "memory": "ram" })
+        ),
         format!(
-            "until[1]: {{\"write\":5,\"memory\":\"ram\"}} has memory, which write conditions do \
-             not take; {forms}"
+            "until[1]: {{\"out\":\"&FE\",\"mask\":1,\"memory\":\"ram\"}} has memory, which out \
+             conditions do not take; {forms}"
         )
-    );
-    assert_eq!(
-        refused(&mut session, json!({ "execute": 5, "memory": "flash" })),
-        format!("until[1]: memory is \"flash\"; give \"ram\" or \"rom\"; {forms}")
     );
     assert_eq!(
         refused(&mut session, json!({ "out": "&FE", "mask": 70000 })),
@@ -6345,8 +6944,8 @@ fn what_until_and_gather_take_is_said_when_they_are_given_otherwise() {
         )
     );
     let no_psg = "a spectrum48 has no PSG for psg to watch; its speaker is bit 4 of its ULA's \
-                  port, which {\"out\": \"&FE\", \"mask\": \"&01\"} watches; a cpc464, a cpc664 or \
-                  a cpc6128 has a PSG";
+                  port, which {\"out\": \"&FE\", \"mask\": \"&01\"} watches; a cpc464, a cpc664, \
+                  a cpc6128 or a spectrumplus2 has a PSG";
     assert_eq!(refused(&mut session, json!({ "psg": 0, "to": 13 })), no_psg);
     assert_eq!(
         session.refusal(
@@ -6678,15 +7277,17 @@ const GATE_ARRAY_COLOURS: [(u8, u32); 32] = [
 ];
 
 // The window is the command line's, cut where its CPC_CROP_* and
-// SPECTRUM_CROP_* say, and its picture is what the machine put on the cable:
+// SPECTRUM_*_CROP_* say, and its picture is what the machine put on the cable:
 // a CPC's border and its display, whose first byte is shown at sample 272 of
 // line 70 (the comment over those constants in the emulator's cli/main.c), and
 // a Spectrum's border, set by OUT (&FE) ("16K/48K reference", comp.sys.
 // sinclair FAQ, https://worldofspectrum.org/faq/reference/48kreference.htm),
-// and its picture, at sample 144 of line 56, coloured by its attributes,
-// which follow the display file's 6144 bytes line by line from &5800, each in
-// ATTR's form: 64 if bright, 8 times the paper's colour, and the ink's (ZX
-// Spectrum BASIC programming, ch. 16 and 24,
+// and its picture, at sample 116 of line 60 on a 48K and sample 130 of line
+// 59 on a +2 (the comment over SPECTRUM_*_CROP_* in its cli/main.c),
+// coloured by its attributes, which follow the display file's 6144 bytes
+// line by line from &5800, each in ATTR's form: 64 if bright, 8 times the
+// paper's colour, and the ink's (ZX Spectrum BASIC programming, ch. 16 and
+// 24,
 // https://worldofspectrum.org/ZXBasicManual/zxmanchap16.html). A run by
 // frames leaves the beam at the top of the frame.
 #[test]
@@ -6718,28 +7319,39 @@ fn the_monitor_shows_what_the_machine_put_on_the_cable() {
     assert_eq!(monitor.at(display.0, display.1 - 1), BORDER);
     assert_eq!(monitor.at(display.0, display.1), INKS[0]);
     let program = [DI, LD_A, 0x05, OUT_N_A, 0xFE, HALT];
+    for (file, name, picture, window) in [
+        ("spectrum48.rom", "spectrum48", (116, 60), (72, 24)),
+        ("spectrumplus2-0.rom", "spectrumplus2", (130, 59), (82, 23)),
+    ] {
+        let roms = Roms::programmed(file, &program);
+        let mut session = Session::start(&roms);
+        let spectrum = session.open(name);
+        // The first character's attribute: bright, white paper, black ink.
+        session.poke(&spectrum, json!("&5800"), "78");
+        session.run_past_its_halt(&spectrum, 2);
+        let (shown, monitor) = session.pictured("monitor", json!({ "handle": spectrum }));
+        assert_eq!(
+            (
+                &shown["width"],
+                &shown["height"],
+                &shown["beam_y"],
+                &shown["whole"]
+            ),
+            (&json!(352), &json!(264), &json!(0), &json!(true)),
+            "{name}"
+        );
+        let picture = (picture.0 - window.0, picture.1 - window.1);
+        assert_eq!(monitor.at(0, 0), 5, "{name}");
+        assert_eq!(monitor.at(picture.0 - 1, picture.1), 5, "{name}");
+        assert_eq!(monitor.at(picture.0, picture.1 - 1), 5, "{name}");
+        assert_eq!(monitor.at(picture.0, picture.1), 15, "{name}");
+        assert_eq!(monitor.at(picture.0 + 8, picture.1), 0, "{name}");
+    }
     let roms = Roms::programmed("spectrum48.rom", &program);
     let mut session = Session::start(&roms);
     let spectrum = session.open("spectrum48");
-    // The first character's attribute: bright, white paper, black ink.
-    session.poke(&spectrum, json!("&5800"), "78");
     session.run_past_its_halt(&spectrum, 2);
-    let (shown, monitor) = session.pictured("monitor", json!({ "handle": spectrum }));
-    assert_eq!(
-        (
-            &shown["width"],
-            &shown["height"],
-            &shown["beam_y"],
-            &shown["whole"]
-        ),
-        (&json!(352), &json!(264), &json!(0), &json!(true))
-    );
-    let picture = (144 - 96, 56 - 20);
-    assert_eq!(monitor.at(0, 0), 5);
-    assert_eq!(monitor.at(picture.0 - 1, picture.1), 5);
-    assert_eq!(monitor.at(picture.0, picture.1 - 1), 5);
-    assert_eq!(monitor.at(picture.0, picture.1), 15);
-    assert_eq!(monitor.at(picture.0 + 8, picture.1), 0);
+    let (_, monitor) = session.pictured("monitor", json!({ "handle": spectrum }));
     // Brightness lifts every gun of white, and the guns stay level.
     let [_, red, green, blue] = monitor.palette[15].to_be_bytes();
     let [_, dim_red, dim_green, dim_blue] = monitor.palette[7].to_be_bytes();
@@ -6763,9 +7375,9 @@ fn the_monitor_shows_what_the_machine_put_on_the_cable() {
 // (the emulator's src/monitor.c, monitor_receive), so no pass is partway
 // through the picture while the beam stands at or before its first sample,
 // or past its last: on a CPC sample 208 of line 34 and sample 975 of line
-// 305, on a Spectrum sample 96 of line 20 and sample 447 of line 283, the
-// window the emulator's command line crops to (CPC_CROP_* and SPECTRUM_CROP_*
-// in its cli/main.c).
+// 305, on a 48K sample 72 of line 24 and sample 423 of line 287, and on a +2
+// sample 82 of line 23 and sample 433 of line 286, the window the emulator's
+// command line crops to (CPC_CROP_* and SPECTRUM_*_CROP_* in its cli/main.c).
 #[test]
 fn the_monitor_says_whether_its_beam_is_partway_through_its_picture() {
     let roms = Roms::programmed("spectrum48.rom", &[DI, HALT]);
@@ -6779,8 +7391,10 @@ fn the_monitor_says_whether_its_beam_is_partway_through_its_picture() {
     let partway = session.run(&handle, json!({ "ticks": 20000 }));
     assert_eq!(whole(&mut session, &handle), false, "{partway}");
     let cpc = session.open("cpc464");
+    let plus2 = session.open("spectrumplus2");
     for (handle, first, last) in [
-        (&handle, (20, 96), (283, 447)),
+        (&handle, (24, 72), (287, 423)),
+        (&plus2, (23, 82), (286, 433)),
         (&cpc, (34, 208), (305, 975)),
     ] {
         for ((line, sample), one_frame) in [
@@ -6919,7 +7533,7 @@ fn the_screen_follows_the_6845_wherever_it_starts_and_however_it_counts() {
         assert_eq!(
             (&drawn["base"], &drawn["height"], &drawn["rasters"]),
             (
-                &ampersand(expected.0),
+                &json!(format!("ram &{:04X}", expected.0)),
                 &json!(expected.1),
                 &json!(expected.2)
             )
@@ -6957,7 +7571,7 @@ fn the_screen_the_6845_displays_is_the_picture_on_the_monitor_in_every_mode() {
                 "machine": "cpc464",
                 "tick": drawn["tick"],
                 "reading": "video",
-                "base": "&C000",
+                "base": "ram &C000",
                 "width": 80,
                 "height": 200,
                 "rasters": 8,
@@ -7018,7 +7632,7 @@ fn a_byte_becomes_pixels_as_the_gate_array_reads_it() {
             let (_, picture) = session.pictured(
                 "screen",
                 json!({
-                    "handle": handle, "reading": "linear", "base": "&4000", "width": 1,
+                    "handle": handle, "reading": "linear", "base": "ram &4000", "width": 1,
                     "height": 1, "mode": mode, "palette": pens,
                 }),
             );
@@ -7051,7 +7665,7 @@ fn linear_and_columns_lay_out_the_bytes_and_wrap_at_the_end_of_the_ram() {
         let (_, picture) = session.pictured(
             "screen",
             json!({
-                "handle": handle, "reading": reading, "base": "&FFFD", "width": 3,
+                "handle": handle, "reading": reading, "base": "ram &FFFD", "width": 3,
                 "height": 2, "mode": 2,
             }),
         );
@@ -7106,17 +7720,17 @@ fn a_video_row_wraps_inside_its_2k_and_may_begin_at_an_odd_byte() {
             .collect::<Vec<Vec<usize>>>()
     };
     assert_eq!(
-        lit(&mut session, "&C7FE", 4, 2),
+        lit(&mut session, "ram &C7FE", 4, 2),
         [vec![0, 9, 18, 27], vec![4, 13, 22, 31]]
     );
-    assert_eq!(lit(&mut session, "&C7FF", 2, 1), [vec![1, 10]]);
+    assert_eq!(lit(&mut session, "ram &C7FF", 2, 1), [vec![1, 10]]);
 }
 
 // RAM configuration 4 pages the second 64K's first bank in at &4000 ("Ram
 // management", cpctech, https://web.archive.org/web/20260511001355/https://cpctech.cpcwiki.de/docs/rampage.html), and a
-// screen reads it at &10000, past the processor's reach.
+// screen reads it at its location, past the processor's reach.
 #[test]
-fn a_screen_reads_a_6128s_second_64k_at_its_own_addresses() {
+fn a_screen_reads_a_6128s_second_64k_by_location() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
@@ -7124,7 +7738,7 @@ fn a_screen_reads_a_6128s_second_64k_at_its_own_addresses() {
     session.poke(&handle, json!("&4000"), "80");
     session.set(&handle, json!({ "mmr": 0xC0 }));
     assert_eq!(session.peek(&handle, json!("&4000"), 1), "00");
-    for base in [json!("&10000"), json!(65536)] {
+    for base in ["ram &10000", "RAM #10000"] {
         let (drawn, picture) = session.pictured(
             "screen",
             json!({
@@ -7132,7 +7746,7 @@ fn a_screen_reads_a_6128s_second_64k_at_its_own_addresses() {
                 "height": 1, "mode": 2,
             }),
         );
-        assert_eq!(drawn["base"], "&10000");
+        assert_eq!(drawn["base"], "ram &10000");
         assert_eq!(picture.indices[..8], [1, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
@@ -7150,10 +7764,15 @@ fn screen_says_what_would_have_worked() {
         }
         session.refusal("screen", arguments)
     };
-    assert_eq!(
-        refused(&mut session, json!({ "handle": spectrum })),
-        "screen draws a CPC's memory only; use monitor for a Spectrum's picture"
-    );
+    for asked in [
+        json!({ "handle": spectrum }),
+        json!({ "handle": spectrum, "base": "rom &0000" }),
+    ] {
+        assert_eq!(
+            refused(&mut session, asked),
+            "screen draws a CPC's memory only; use monitor for a Spectrum's picture"
+        );
+    }
     assert_eq!(
         refused(&mut session, json!({})),
         "R1 is 0, which gives a width of 0, outside 1 to 128; give width"
@@ -7171,23 +7790,28 @@ fn screen_says_what_would_have_worked() {
     assert_eq!(
         refused(
             &mut session,
-            json!({ "base": "&C800", "width": 2, "height": 2 })
+            json!({ "base": "ram &C800", "width": 2, "height": 2 })
         ),
-        "&C800 is not a display start; for the video reading a base is &0000 to &07FF, &4000 to \
-         &47FF, &8000 to &87FF or &C000 to &C7FF, since A13 to A11 carry the raster line; linear \
-         and columns read the rest of the RAM"
+        "ram &C800 is not a display start; for the video reading a base is ram &0000 to &07FF, \
+         &4000 to &47FF, &8000 to &87FF or &C000 to &C7FF, since A13 to A11 carry the raster \
+         line; linear and columns read the rest of the RAM"
     );
     assert_eq!(
         refused(
             &mut session,
-            json!({ "reading": "columns", "base": "&10000", "width": 2, "height": 2 })
+            json!({ "reading": "columns", "base": "ram &10000", "width": 2, "height": 2 })
         ),
-        "&10000 is past &FFFF, the end of the RAM; give a base of &FFFF or below"
+        "base \"ram &10000\" is past ram &FFFF, the end of ram; give an offset of &FFFF or below"
     );
     assert_eq!(
-        refused(&mut session, json!({ "base": "&200000" })),
-        "\"&200000\" is not an address in the RAM; an address in the RAM is a number from 0 to \
-         131071, or hexadecimal from &0000 to &1FFFF, written with &, #, $ or 0x before it"
+        refused(&mut session, json!({ "base": "&C000" })),
+        "base \"&C000\" is not a location; a location is a memory's name and an offset in it, in \
+         hexadecimal after &, #, $ or 0x, such as \"ram &1C000\""
+    );
+    assert_eq!(
+        refused(&mut session, json!({ "base": "lower rom &0000" })),
+        "base \"lower rom &0000\" is in a ROM; screen reads the RAM, so give a location in ram, \
+         such as \"ram &C000\""
     );
     assert_eq!(
         refused(&mut session, json!({ "width": 129 })),
@@ -7416,51 +8040,86 @@ fn disassemble_says_what_would_have_worked() {
     assert_eq!(listed["instructions"][0]["text"], "LD IX,&1234");
 }
 
-// With ram, a 6128's RAM is listed by its own addresses, whatever is paged
-// in: beneath the enabled lower ROM, and in the second 64K, read as
-// configuration 2 puts it before the processor, all of it and nothing else
-// ("Ram management", cpctech), its listing wrapping from &1FFFF to &10000.
+// By location, a 6128's RAM is listed whatever is paged in: beneath the
+// enabled lower ROM, and in the second 64K, a relative jump's target counted
+// in the RAM as the instruction's own location is; the listing ends with
+// the RAM, and an instruction that would run past it is not listed. A +2's
+// ROM 1 is listed while ROM 0 is paged in.
 #[test]
-fn disassemble_reads_a_cpcs_ram_by_its_own_addresses() {
+fn disassemble_reads_a_memory_by_location_whatever_is_paged_in() {
     let roms = Roms::programmed("cpc6128.rom", &[LD_A, 0x11]);
+    roms.write_at("spectrumplus2-1.rom", 0x15F2, &[0x18, 0xFE]);
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
     session.poke(&handle, json!(0), "18FE");
-    session.set(&handle, json!({ "mmr": 0xC4 }));
-    session.poke(&handle, json!("&4000"), "3412");
     session.set(&handle, json!({ "mmr": 0xC7 }));
+    session.poke(&handle, json!("&7FFD"), "1000");
     session.poke(&handle, json!("&7FFF"), "21");
     session.set(&handle, json!({ "mmr": 0xC0 }));
-    let mut listed = |arguments: Value| {
+    let listed = |session: &mut Session, handle: &str, arguments: Value| {
         let mut arguments = arguments;
         arguments["handle"] = json!(handle);
         session.answer("disassemble", arguments)["instructions"].clone()
     };
     assert_eq!(
-        listed(json!({ "address": 0, "instructions": 1 })),
+        listed(
+            &mut session,
+            &handle,
+            json!({ "address": 0, "instructions": 1 })
+        ),
         json!([{ "address": "&0000", "bytes": "3E11", "text": "LD A,&11" }])
     );
     assert_eq!(
-        listed(json!({ "ram": 0, "instructions": 1 })),
-        json!([{ "ram": "&0000", "bytes": "18FE", "text": "JR &0000" }])
+        listed(
+            &mut session,
+            &handle,
+            json!({ "address": "ram &0000", "instructions": 1 })
+        ),
+        json!([{ "location": "ram &0000", "bytes": "18FE", "text": "JR &0000" }])
     );
     assert_eq!(
-        listed(json!({ "ram": "&1FFFF", "instructions": 2 })),
-        json!([
-            { "ram": "&1FFFF", "bytes": "213412", "text": "LD HL,&1234" },
-            { "ram": "&10002", "bytes": "00", "text": "NOP" },
-        ])
+        listed(&mut session, &handle, json!({ "address": "ram &1FFFD" })),
+        json!([{ "location": "ram &1FFFD", "bytes": "1000", "text": "DJNZ &1FFFF" }])
+    );
+    assert_eq!(
+        session.refusal(
+            "disassemble",
+            json!({ "handle": handle, "address": "ram &1FFFF" })
+        ),
+        "the instruction at ram &1FFFF runs past ram &1FFFF, the end of the memory, where a \
+         listing by location ends; read the bytes with peek, or disassemble by an address the \
+         processor reaches them at"
+    );
+    let plus2 = session.open("spectrumplus2");
+    assert_eq!(
+        listed(
+            &mut session,
+            &plus2,
+            json!({ "address": "rom 1 &15F2", "instructions": 1 })
+        ),
+        json!([{ "location": "rom 1 &15F2", "bytes": "18FE", "text": "JR &15F2" }])
+    );
+    assert_eq!(
+        listed(
+            &mut session,
+            &plus2,
+            json!({ "address": "&15F2", "instructions": 1 })
+        ),
+        json!([{ "address": "&15F2", "bytes": "00", "text": "NOP" }])
     );
 }
 
-// A listing of either 64K of a 6128's RAM is the processor's listing of it
-// with the ROMs disabled, in configuration 2 for the second and 0 for the
-// base, but for the addresses, which are the RAM's: the same bytes, the same
-// texts, relative jumps' targets among them, the same firmware names, and the
-// same wrap past &FFFF. A restart at &0007 told apart in each 64K shows each
-// listing read its own.
+// A listing of either 64K of a 6128's RAM by location is the processor's
+// listing of it with the ROMs disabled, in configuration 2 for the second
+// and 0 for the base, but for the locations, which a relative jump's target
+// counts in too: the same bytes, the same texts, the same firmware names,
+// save where a relative jump's target in the second 64K is a location there,
+// no jumpblock's address. A restart at &0007 told apart in each 64K shows
+// each listing read its own. Where the processor's listing wraps past
+// &FFFF, a listing by location reads on into the next 64K, and ends with the
+// RAM.
 #[test]
-fn a_listing_of_the_ram_is_the_processors_with_that_64k_alone() {
+fn a_listing_by_location_is_the_processors_but_for_the_locations() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
@@ -7473,19 +8132,19 @@ fn a_listing_of_the_ram_is_the_processors_with_that_64k_alone() {
         ("&BB14", "180218FCCD18BB"),
         ("&FFFD", "0018FD"),
     ];
+    let listed = |session: &mut Session, arguments: Value| {
+        let mut arguments = arguments;
+        arguments["handle"] = json!(handle);
+        arguments["instructions"] = json!(4);
+        session.answer("disassemble", arguments)["instructions"].clone()
+    };
     for (mmr, base, restart) in [(0xC2, 0x10000, "FF"), (0xC0, 0, "C7")] {
         session.set(&handle, json!({ "mmr": mmr }));
         for (address, bytes) in program {
             session.poke(&handle, json!(address), bytes);
         }
         session.poke(&handle, json!("&0007"), restart);
-        for start in [0x0000, 0xBB14, 0xFFFD] {
-            let listed = |session: &mut Session, arguments: Value| {
-                let mut arguments = arguments;
-                arguments["handle"] = json!(handle);
-                arguments["instructions"] = json!(4);
-                session.answer("disassemble", arguments)["instructions"].clone()
-            };
+        for start in [0x0000, 0xBB14] {
             let mut expected = listed(&mut session, json!({ "address": start }));
             for instruction in expected.as_array_mut().expect("a listing") {
                 let address = instruction
@@ -7493,16 +8152,42 @@ fn a_listing_of_the_ram_is_the_processors_with_that_64k_alone() {
                     .expect("an instruction")
                     .remove("address")
                     .expect("an address");
-                let ram = base + after_ampersand(&address, 4);
-                instruction["ram"] = json!(format!("&{ram:04X}"));
+                let location = base + after_ampersand(&address, 4);
+                instruction["location"] = json!(format!("ram &{location:04X}"));
+                let text = instruction["text"].as_str().expect("a text").to_owned();
+                if base > 0 && (text.starts_with("JR ") || text.starts_with("DJNZ ")) {
+                    let (mnemonic, target) = text.rsplit_once('&').expect("a target");
+                    let target = base + u64::from_str_radix(target, 16).expect("hexadecimal");
+                    instruction["text"] = json!(format!("{mnemonic}&{target:04X}"));
+                    instruction.as_object_mut().unwrap().remove("firmware");
+                }
             }
             assert_eq!(
-                listed(&mut session, json!({ "ram": base + start })),
+                listed(
+                    &mut session,
+                    json!({ "address": format!("ram &{:04X}", base + start) })
+                ),
                 expected,
                 "configuration {mmr:02X}, from &{start:04X}"
             );
         }
     }
+    assert_eq!(
+        listed(&mut session, json!({ "address": "ram &FFFD" })),
+        json!([
+            { "location": "ram &FFFD", "bytes": "00", "text": "NOP" },
+            { "location": "ram &FFFE", "bytes": "18FD", "text": "JR &FFFD" },
+            { "location": "ram &10000", "bytes": "18FE", "text": "JR &10000" },
+            { "location": "ram &10002", "bytes": "10FC", "text": "DJNZ &10000" },
+        ])
+    );
+    assert_eq!(
+        listed(&mut session, json!({ "address": "ram &1FFFD" })),
+        json!([
+            { "location": "ram &1FFFD", "bytes": "00", "text": "NOP" },
+            { "location": "ram &1FFFE", "bytes": "18FD", "text": "JR &1FFFD" },
+        ])
+    );
 }
 
 // The two bytes after a CPC firmware restart that takes an address are
@@ -7511,14 +8196,17 @@ fn a_listing_of_the_ram_is_the_processors_with_that_64k_alone() {
 // among the instructions asked for. LOW JUMP, SIDE CALL, FAR CALL and FIRM
 // JUMP take one, RAM LAM and the rest none (2.3). A restart is the
 // firmware's while its first three bytes are the lower ROM's JP, here the
-// 6128's four, written into the test's ROM, in the memory the listing reads:
-// the ROM, or the RAM beneath it, which may hold a program's own restart, as
-// Aliens' RAM holds JP &00C2 at &0028, or a 6128's second 64K, where the
-// firmware keeps none. RST &00 and RST &38, whose RAM holds what the ROM does
-// here, take none; a restart behind DD, which `step` runs with it as one
-// instruction, takes one too. A restart wraps past &FFFF to its word, and the
-// two are listed only where both fit in the bytes a listing reads, or
-// neither is. A Spectrum's restarts are listed alone.
+// 6128's four, written into the test's ROM, in the memory the processor
+// reads them from: the ROM, or the RAM beneath it, which may hold a
+// program's own restart, as Aliens' RAM holds JP &00C2 at &0028. A listing
+// by location reads them from the RAM's own &0000, wherever it lists, even
+// in a 6128's second 64K, but in the lower ROM, whose code runs only while
+// the ROM is enabled and reaches its own restarts. RST &00 and RST &38,
+// whose RAM holds what the ROM does here, take none; a restart behind DD,
+// which `step` runs with it as one instruction, takes one too. A restart
+// wraps past &FFFF to its word, and the two are listed only where both fit
+// in the bytes a listing reads, or neither is; by location, only where both
+// fit in the memory. A Spectrum's restarts are listed alone.
 #[test]
 fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
     let firmware_jumps = [
@@ -7531,6 +8219,8 @@ fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
     for (offset, jump) in firmware_jumps {
         roms.write_at("cpc6128.rom", offset, &bytes_of(jump));
     }
+    roms.write_at("cpc6128.rom", 0x0100, &bytes_of("EF35BA"));
+    roms.write_at("cpc6128.rom", 0x3FFF, &bytes_of("CF"));
     let mut session = Session::start(&roms);
     let handle = session.open("cpc6128");
     let program = "CFFE93D700C0DF3412E7EF35BAF7CD1800";
@@ -7585,7 +8275,10 @@ fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
         "INC (HL)",
         "LD (DE),A",
     ];
-    assert_eq!(texts(&mut session, json!({ "ram": "&4000" })).1, no_word);
+    assert_eq!(
+        texts(&mut session, json!({ "address": "ram &4000" })).1,
+        no_word
+    );
     session.poke(&handle, json!("&0008"), firmware_jumps[0].1);
     session.poke(&handle, json!("&0010"), "C31DBB");
     session.poke(&handle, json!("&0018"), firmware_jumps[2].1);
@@ -7607,9 +8300,20 @@ fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
         texts(&mut session, json!({ "address": "&4000" })).1,
         programs_own
     );
-    let (listed, by_ram) = texts(&mut session, json!({ "ram": "&4000" }));
-    assert_eq!(by_ram, programs_own);
-    assert_eq!(listed[1]["ram"], "&4001");
+    let (listed, by_location) = texts(&mut session, json!({ "address": "ram &4000" }));
+    assert_eq!(by_location, programs_own);
+    assert_eq!(listed[1]["location"], "ram &4001");
+    let in_the_rom = json!({ "address": "lower rom &0100", "instructions": 1 });
+    assert_eq!(texts(&mut session, in_the_rom).1, ["RST &28", "DEFW &BA35"]);
+    assert_eq!(
+        session.refusal(
+            "disassemble",
+            json!({ "handle": handle, "address": "lower rom &3FFF" })
+        ),
+        "the restart at lower rom &3FFF and the word after it run past lower rom &3FFF, the end \
+         of the memory, where a listing by location ends; read the bytes with peek, or \
+         disassemble by an address the processor reaches them at"
+    );
     session.poke(&handle, json!("&5000"), "C7FFDDCFFE93");
     let listed = texts(
         &mut session,
@@ -7647,9 +8351,12 @@ fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
     assert_eq!(listed, ["NOP"]);
     session.answer(
         "poke",
-        json!({ "handle": handle, "ram": "&14000", "bytes": program }),
+        json!({ "handle": handle, "address": "ram &14000", "bytes": program }),
     );
-    assert_eq!(texts(&mut session, json!({ "ram": "&14000" })).1, no_word);
+    assert_eq!(
+        texts(&mut session, json!({ "address": "ram &14000" })).1,
+        programs_own
+    );
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let handle = session.open("spectrum48");
@@ -7662,7 +8369,7 @@ fn a_cpc_firmware_restart_is_listed_with_the_address_it_takes() {
 }
 
 #[test]
-fn disassemble_says_what_would_have_worked_with_ram() {
+fn disassemble_says_what_would_have_worked_by_location() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let spectrum = session.open("spectrum48");
@@ -7673,35 +8380,40 @@ fn disassemble_says_what_would_have_worked_with_ram() {
     }
     session.set(&cpc6128, json!({ "mmr": 0xC4 }));
     session.fill(&cpc6128, 0x4000, &[PREFIX_DD; 4096]);
+    session.set(&cpc6128, json!({ "mmr": 0xC7 }));
+    session.fill(&cpc6128, 0x7800, &[PREFIX_DD; 0x800]);
     let mut refused = |handle: &str, arguments: Value| {
         let mut arguments = arguments;
         arguments["handle"] = json!(handle);
         session.refusal("disassemble", arguments)
     };
-    let either = "give address or ram, exactly one: {\"address\": \"&4000\"} disassembles as \
-                  the processor reads, through the banking and the ROMs, and {\"ram\": \
-                  \"&1C000\"} disassembles a CPC's RAM by its own addresses";
-    assert_eq!(refused(&cpc464, json!({})), either);
-    assert_eq!(refused(&cpc464, json!({ "address": 0, "ram": 0 })), either);
     assert_eq!(
-        refused(&spectrum, json!({ "ram": "&4000" })),
-        "ram names a CPC's RAM by its own addresses; a Spectrum's RAM is at &4000 to &FFFF, so \
-         disassemble it with address"
+        refused(&spectrum, json!({ "address": "rom 1 &0000" })),
+        "\"rom 1 &0000\" names no memory a spectrum48 has; its memories are \"ram\", \"rom\""
     );
     assert_eq!(
-        refused(&cpc464, json!({ "ram": "&10000" })),
-        "ram &10000 is past &FFFF, the end of the RAM; give a ram of &FFFF or below"
+        refused(&cpc464, json!({ "address": "ram &10000" })),
+        "\"ram &10000\" is past ram &FFFF, the end of ram; give an offset of &FFFF or below"
     );
     assert_eq!(
-        refused(&cpc6128, json!({ "ram": "&10000" })),
-        "&10000 starts a chain of DD and FD prefixes running to &10FFF, which with the \
+        refused(&cpc6128, json!({ "address": "ram &10000" })),
+        "ram &10000 starts a chain of DD and FD prefixes running to ram &10FFF, which with the \
          instruction it prefixes is longer than the 4096 bytes a listing reads; the last prefix \
-         decides the instruction, so disassemble with ram from &10FFF"
+         decides the instruction, so disassemble from ram &10FFF"
     );
     assert_eq!(
-        refused(&cpc6128, json!({ "ram": 0 })),
-        "&0000 to &FFFF of the RAM holds nothing but DD and FD prefixes, which the processor runs \
-         as one endless instruction; there is nothing to list"
+        refused(&cpc6128, json!({ "address": "ram &1F800" })),
+        "ram &1F800 to ram &1FFFF hold nothing but DD and FD prefixes, which the processor runs \
+         as one instruction with what follows; there is nothing to list"
+    );
+    let prefixed = Roms::programmed("spectrum48.rom", &[PREFIX_DD; 0x4000]);
+    let mut session = Session::start(&prefixed);
+    let spectrum = session.open("spectrum48");
+    session.fill(&spectrum, 0x4000, &[PREFIX_DD; 0xC000]);
+    assert_eq!(
+        session.refusal("disassemble", json!({ "handle": spectrum, "address": 0 })),
+        "memory holds nothing but DD and FD prefixes, which the processor runs as one endless \
+         instruction; there is nothing to list"
     );
 }
 
@@ -7709,8 +8421,8 @@ const KINDS: [&str; 5] = ["execute", "read", "write", "in", "out"];
 
 // A match or a place as a run or a call answered it: its tick, its kind, by
 // its place among KINDS, its address or port, where the instruction that
-// made it begins, the ROM or the RAM a CPC names as holding either, and how
-// many times it matched, once for a match.
+// made it begins, the locations given beside either, and how many times it
+// matched, once for a match.
 #[derive(Clone, Debug)]
 struct Told {
     tick: u64,
@@ -7736,14 +8448,8 @@ fn told(list: &Value) -> Vec<Told> {
                 kind,
                 address: after_ampersand(&told[KINDS[kind]], 4),
                 pc: told.get("pc").map(|pc| after_ampersand(pc, 4)),
-                memory: ["rom", "ram"]
-                    .iter()
-                    .find_map(|tag| told.get(*tag))
-                    .map(Value::to_string),
-                pc_memory: ["pc_rom", "pc_ram"]
-                    .iter()
-                    .find_map(|tag| told.get(*tag))
-                    .map(Value::to_string),
+                memory: told.get("location").map(Value::to_string),
+                pc_memory: told.get("pc_location").map(Value::to_string),
                 count: told.get("count").map_or(1, |count| count.as_u64().unwrap()),
             }
         })
@@ -8022,35 +8728,72 @@ fn a_cpcs_match_says_which_memory_held_its_byte() {
         json!(0),
         &digit_pairs(&RAM_TURNING_THE_LOWER_ROM_ON),
     );
-    let until = |memory: &str| json!([{ "execute": 0, "memory": memory }]);
+    let until = |memory: &str| json!([{ "execute": format!("{memory} &0000") }]);
     let ran = session.run(
         &handle,
         json!({
             "ticks": 1000,
-            "until": until("rom"),
+            "until": until("lower rom"),
             "gather": [{ "execute": 0, "to": 7 }, { "out": "&7F00", "mask": "&C000" }],
         }),
     );
     assert_eq!(
         timeless(&ran["gathered"]),
         [
-            json!({ "execute": "&0000", "rom": "lower" }),
-            json!({ "execute": "&0003", "rom": "lower" }),
-            json!({ "out": "&7F84", "value": "&84", "pc": "&0003", "pc_rom": "lower" }),
-            json!({ "execute": "&0005" }),
-            json!({ "execute": "&0000" }),
-            json!({ "execute": "&0003" }),
-            json!({ "out": "&7F80", "value": "&80", "pc": "&0003" }),
-            json!({ "execute": "&0005", "rom": "lower" }),
+            json!({ "execute": "&0000", "location": "lower rom &0000" }),
+            json!({ "execute": "&0003", "location": "lower rom &0003" }),
+            json!({
+                "out": "&7F84", "value": "&84", "pc": "&0003", "pc_location": "lower rom &0003"
+            }),
+            json!({ "execute": "&0005", "location": "ram &0005" }),
+            json!({ "execute": "&0000", "location": "ram &0000" }),
+            json!({ "execute": "&0003", "location": "ram &0003" }),
+            json!({ "out": "&7F80", "value": "&80", "pc": "&0003", "pc_location": "ram &0003" }),
+            json!({ "execute": "&0005", "location": "lower rom &0005" }),
         ],
         "{ran}"
     );
     assert_eq!(
         timeless(&ran["matched"]),
-        [json!({ "execute": "&0000", "rom": "lower" })]
+        [json!({ "execute": "&0000", "location": "lower rom &0000" })]
     );
     let ran = session.run(&handle, json!({ "ticks": 1000, "until": until("ram") }));
-    assert_eq!(timeless(&ran["matched"]), [json!({ "execute": "&0000" })]);
+    assert_eq!(
+        timeless(&ran["matched"]),
+        [json!({ "execute": "&0000", "location": "ram &0000" })]
+    );
+    let state = keep(&mut session, &handle);
+    let ran = session.run(
+        &handle,
+        json!({
+            "ticks": 1000,
+            "until": [{
+                "execute": "ram &0003",
+                "when": { "address": "lower rom &0005", "bytes": "18 F9" },
+                "capture": { "memory": [{ "address": "lower rom &0000", "length": 3 }] },
+            }],
+        }),
+    );
+    assert_eq!(
+        timeless(&ran["matched"]),
+        [json!({
+            "execute": "&0003",
+            "location": "ram &0003",
+            "captured": { "memory": [{ "location": "lower rom &0000", "bytes": "01847F" }] },
+        })],
+        "{ran}"
+    );
+    restore(&mut session, &handle, &state);
+    assert_eq!(
+        session.refusal(
+            "run",
+            json!({ "handle": handle, "ticks": 1, "until": [{ "write": "lower rom &0010" }] })
+        ),
+        format!(
+            "until[0]: {{\"write\":\"lower rom &0010\"}} watches lower rom, which a CPC's writes \
+             pass through to the RAM beneath; give write a location in ram; {CONDITION_FORMS}"
+        )
+    );
     assert_eq!(
         session.inspect(&handle, "gate_array.lower_rom_enabled"),
         false
@@ -8059,15 +8802,23 @@ fn a_cpcs_match_says_which_memory_held_its_byte() {
         &handle,
         json!({ "ticks": 1000, "until": until("ram"), "count": [{ "execute": 0, "to": 7 }] }),
     );
+    let counted = |address: &str, memory: &str, bytes: &str| {
+        json!({
+            "execute": address,
+            "location": format!("{memory} {address}"),
+            "bytes": bytes,
+            "count": 1,
+        })
+    };
     assert_eq!(
         timeless(&ran["counted"]),
         [
-            json!({ "execute": "&0000", "bytes": "01807F", "count": 1 }),
-            json!({ "execute": "&0000", "rom": "lower", "bytes": "01847F", "count": 1 }),
-            json!({ "execute": "&0003", "bytes": "ED49", "count": 1 }),
-            json!({ "execute": "&0003", "rom": "lower", "bytes": "ED49", "count": 1 }),
-            json!({ "execute": "&0005", "bytes": "C30000", "count": 1 }),
-            json!({ "execute": "&0005", "rom": "lower", "bytes": "18F9", "count": 1 }),
+            counted("&0000", "ram", "01807F"),
+            counted("&0000", "lower rom", "01847F"),
+            counted("&0003", "ram", "ED49"),
+            counted("&0003", "lower rom", "ED49"),
+            counted("&0005", "ram", "C30000"),
+            counted("&0005", "lower rom", "18F9"),
         ],
         "{ran}"
     );
@@ -8083,8 +8834,10 @@ fn a_cpcs_match_says_which_memory_held_its_byte() {
     assert_eq!(
         timeless(&ran["counted"]),
         [
-            json!({ "out": "&7F80", "pc": "&0003", "count": 1 }),
-            json!({ "out": "&7F84", "pc": "&0003", "pc_rom": "lower", "count": 1 }),
+            json!({ "out": "&7F80", "pc": "&0003", "pc_location": "ram &0003", "count": 1 }),
+            json!({
+                "out": "&7F84", "pc": "&0003", "pc_location": "lower rom &0003", "count": 1
+            }),
         ],
         "{ran}"
     );
@@ -8106,9 +8859,10 @@ fn a_run_begun_inside_a_chain_of_prefixes_names_its_memory() {
         json!({ "ticks": 2000, "gather": [{ "read": "&9000" }] }),
     );
     let read = &ran["gathered"][0];
+    let pc = read["pc"].as_str().expect("a pc");
     assert_eq!(
-        (&read["pc_rom"], read.get("pc_ram")),
-        (&json!("lower"), None),
+        (&read["pc_location"], read.get("location")),
+        (&json!(format!("lower rom {pc}")), None),
         "{ran}"
     );
 }
@@ -8119,15 +8873,16 @@ fn a_run_begun_inside_a_chain_of_prefixes_names_its_memory() {
 // the second 64K at &4000. Configuration 4 puts the second 64K's first block
 // at &4000, 3 the base 64K's last, and 1 the second 64K's last at &C000
 // ("Ram management", Kevin Thacker's cpctech,
-// https://web.archive.org/web/20260511001355/https://cpctech.cpcwiki.de/docs/rampage.html): &10000, &C000 and &1C000 by
-// the RAM's own addresses. The upper ROM the latch selects answers a read at
-// &C000: AMSDOS at 7, and at 5, where nothing is fitted, BASIC, ROM 0: "BASIC
-// will be selected if an attempt is made to select a rom which is not
-// connected" (cpctech's "Expansion ROM Selection",
+// https://web.archive.org/web/20260511001355/https://cpctech.cpcwiki.de/docs/rampage.html):
+// ram &10000, &C000 and &1C000. The upper ROM the latch selects answers a
+// read at &C000: AMSDOS at 7, and at 5, where nothing is fitted, BASIC, ROM
+// 0: "BASIC will be selected if an attempt is made to select a rom which is
+// not connected" (cpctech's "Expansion ROM Selection",
 // https://web.archive.org/web/20190604090025/http://cpctech.cpc-live.com/docs/exprom.html).
 // Last it writes &C000 under configuration 0, the byte configuration 3 put at
 // &4000, which a count then holds as one place with the write that went
-// there first, beside the second 64K's byte at &4000.
+// there first, beside the second 64K's byte at &4000. A 6128 can page any
+// address, so every match gives its location.
 #[test]
 fn a_6128s_match_says_where_its_ram_and_its_roms_answer() {
     let roms = Roms::programmed("cpc6128.rom", &[0x11]);
@@ -8182,45 +8937,63 @@ fn a_6128s_match_says_where_its_ram_and_its_roms_answer() {
         }),
     );
     assert_eq!(called["stopped"], "returned", "{called}");
+    let access = |kind: &str, address: &str, location: &str, value: &str, pc: &str| {
+        json!({
+            kind: address,
+            "location": location,
+            "value": value,
+            "pc": pc,
+            "pc_location": format!("ram {pc}"),
+        })
+    };
     assert_eq!(
         timeless(&called["gathered"]),
         [
-            json!({ "execute": "&4000", "ram": "&10000" }),
-            json!({ "write": "&9000", "value": "&5A", "pc": "&4000", "pc_ram": "&10000" }),
-            json!({ "write": "&4000", "ram": "&10000", "value": "&AB", "pc": "&800A" }),
-            json!({ "write": "&4000", "ram": "&C000", "value": "&AB", "pc": "&8011" }),
-            json!({ "read": "&C000", "ram": "&1C000", "value": "&3C", "pc": "&801C" }),
-            json!({ "read": "&C000", "rom": "upper 7", "value": "&07", "pc": "&8028" }),
-            json!({ "read": "&C000", "rom": "upper 0", "value": "&F0", "pc": "&802F" }),
-            json!({ "read": "&0000", "rom": "lower", "value": "&11", "pc": "&8037" }),
+            json!({ "execute": "&4000", "location": "ram &10000" }),
+            json!({
+                "write": "&9000", "location": "ram &9000", "value": "&5A", "pc": "&4000",
+                "pc_location": "ram &10000"
+            }),
+            access("write", "&4000", "ram &10000", "&AB", "&800A"),
+            access("write", "&4000", "ram &C000", "&AB", "&8011"),
+            access("read", "&C000", "ram &1C000", "&3C", "&801C"),
+            access("read", "&C000", "upper rom 7 &0000", "&07", "&8028"),
+            access("read", "&C000", "upper rom 0 &0000", "&F0", "&802F"),
+            access("read", "&0000", "lower rom &0000", "&11", "&8037"),
         ],
         "{called}"
     );
     assert_eq!(
         timeless(&called["counted"]),
         [
-            json!({ "write": "&4000", "ram": "&C000", "pc": "&8011", "count": 2 }),
-            json!({ "write": "&4000", "ram": "&10000", "pc": "&800A", "count": 1 }),
+            json!({
+                "write": "&4000", "location": "ram &C000", "pc": "&8011",
+                "pc_location": "ram &8011", "count": 2
+            }),
+            json!({
+                "write": "&4000", "location": "ram &10000", "pc": "&800A",
+                "pc_location": "ram &800A", "count": 1
+            }),
         ],
         "{called}"
     );
 }
 
-// A Spectrum's ROM is below &4000 for good, so a condition on the RAM and one
-// on the ROM over the whole of memory each stop at the next instruction it
-// holds, and a match names neither, its address saying which.
+// A Spectrum's conditions match by location as by address: one on the RAM
+// and one on the ROM, each over the whole of its memory, stop at the next
+// instruction it holds. A 48K pages nothing, so a match gives no location,
+// its address saying where.
 #[test]
 fn a_spectrums_conditions_tell_its_rom_from_its_ram() {
     let roms = Roms::programmed("spectrum48.rom", &[DI, JP, 0x00, 0x90]);
     let mut session = Session::start(&roms);
     let handle = session.open("spectrum48");
     session.poke(&handle, json!("&9000"), &digit_pairs(&[JP, 0x01, 0x00]));
-    let everywhere = |memory: &str| json!([{ "execute": 0, "to": "&FFFF", "memory": memory }]);
     let ran = session.run(
         &handle,
         json!({
             "ticks": 100,
-            "until": everywhere("ram"),
+            "until": [{ "execute": "ram &0000", "to": "ram &BFFF" }],
             "gather": [{ "execute": 0, "to": "&FFFF" }],
         }),
     );
@@ -8229,8 +9002,163 @@ fn a_spectrums_conditions_tell_its_rom_from_its_ram() {
         timeless(&ran["gathered"]),
         [json!({ "execute": "&0000" }), json!({ "execute": "&0001" })]
     );
-    let ran = session.run(&handle, json!({ "ticks": 100, "until": everywhere("rom") }));
+    let ran = session.run(
+        &handle,
+        json!({ "ticks": 100, "until": [{ "execute": "rom &0000", "to": "rom &3FFF" }] }),
+    );
     assert_eq!(timeless(&ran["matched"]), [json!({ "execute": "&0001" })]);
+    let ran = session.run(
+        &handle,
+        json!({ "ticks": 100, "gather": [{ "write": "rom &0000", "to": "rom &3FFF" }] }),
+    );
+    assert_eq!(ran["stopped"], "ticks", "{ran}");
+}
+
+// A +2 writes &C123 with bank 0 paged in at &C000, pages bank 7 in through
+// its bank register at &7FFD, whose bits 0 to 2 select "which RAM goes into
+// the C000h to FFFFh slot" and bit 4 "whether ROM 0 (the editor ROM) or ROM
+// 1 (the BASIC ROM) is paged into 0000h to 3FFFh" (the +2 manual, p. 147),
+// writes &C123 again, then pages ROM 1 in and runs on in it. A condition by
+// address matches both writes, each giving its location; one by location
+// matches the write to bank 7 alone, and one on ROM 1 the first instruction
+// ROM 1 holds. A guard and a capture read by location whatever is paged in,
+// and the journal keeps the locations as given.
+#[test]
+fn a_plus2s_conditions_match_a_bank_by_location() {
+    let program = [
+        &[DI, LD_A, 0x11, LD_TO_A, 0x23, 0xC1, LD_BC, 0xFD, 0x7F][..],
+        &[
+            LD_A, 0x07, OUT_C_A[0], OUT_C_A[1], LD_A, 0x77, LD_TO_A, 0x23, 0xC1,
+        ],
+        &[LD_A, 0x17, OUT_C_A[0], OUT_C_A[1], HALT],
+    ]
+    .concat();
+    let roms = Roms::programmed("spectrumplus2-0.rom", &program);
+    roms.write_at("spectrumplus2-1.rom", 0x16, &[NOP, HALT]);
+    let mut session = Session::start(&roms);
+    let handle = session.open("spectrumplus2");
+    let state = keep(&mut session, &handle);
+    let guarded = json!([{
+        "write": "ram &1C123",
+        "when": { "address": "rom 1 &0016", "bytes": "00 76" },
+        "capture": { "memory": [{ "address": "ram &0123" }, { "address": "rom 1 &0016", "length": 2 }] },
+    }]);
+    let ran = session.run(&handle, json!({ "ticks": 1000, "until": guarded }));
+    assert_eq!(
+        timeless(&ran["matched"]),
+        [json!({
+            "write": "&C123", "location": "ram &1C123", "value": "&77", "pc": "&000F",
+            "pc_location": "rom 0 &000F",
+            "captured": { "memory": [
+                { "location": "ram &0123", "bytes": "11" },
+                { "location": "rom 1 &0016", "bytes": "0076" },
+            ] },
+        })],
+        "{ran}"
+    );
+    let journal = session.answer("journal", json!({ "handle": handle }));
+    assert_eq!(
+        journal["entries"][1]["arguments"]["until"],
+        json!([{
+            "write": "ram &1C123",
+            "when": { "address": "rom 1 &0016", "bytes": "00 76" },
+            "capture": { "memory": [
+                { "address": "ram &0123", "length": 1 },
+                { "address": "rom 1 &0016", "length": 2 },
+            ] },
+        }])
+    );
+    restore(&mut session, &handle, &state);
+    let mut unmet = guarded.clone();
+    unmet[0]["when"]["bytes"] = json!("76 00");
+    let ran = session.run(&handle, json!({ "ticks": 1000, "until": unmet }));
+    assert_eq!(
+        (&ran["stopped"], ran.get("matched")),
+        (&json!("halted"), None),
+        "{ran}"
+    );
+    let write = |location: &str, value: &str, pc: &str| {
+        json!({
+            "write": "&C123", "location": location, "value": value, "pc": pc,
+            "pc_location": format!("rom 0 {pc}"),
+        })
+    };
+    for (gather, gathered) in [
+        (
+            json!({ "write": "&C123" }),
+            vec![
+                write("ram &0123", "&11", "&0003"),
+                write("ram &1C123", "&77", "&000F"),
+            ],
+        ),
+        (
+            json!({ "write": "ram &1C123" }),
+            vec![write("ram &1C123", "&77", "&000F")],
+        ),
+    ] {
+        restore(&mut session, &handle, &state);
+        let ran = session.run(&handle, json!({ "ticks": 1000, "gather": [gather] }));
+        assert_eq!(timeless(&ran["gathered"]), gathered, "{gather}");
+    }
+    restore(&mut session, &handle, &state);
+    let ran = session.run(
+        &handle,
+        json!({ "ticks": 1000, "count": [{ "write": "&C000", "to": "&FFFF" }] }),
+    );
+    assert_eq!(
+        timeless(&ran["counted"]),
+        [
+            json!({
+                "write": "&C123", "location": "ram &0123", "pc": "&0003",
+                "pc_location": "rom 0 &0003", "count": 1
+            }),
+            json!({
+                "write": "&C123", "location": "ram &1C123", "pc": "&000F",
+                "pc_location": "rom 0 &000F", "count": 1
+            }),
+        ],
+        "{ran}"
+    );
+    restore(&mut session, &handle, &state);
+    let ran = session.run(
+        &handle,
+        json!({ "ticks": 1000, "until": [{ "execute": "rom 1 &0000", "to": "rom 1 &3FFF" }] }),
+    );
+    assert_eq!(
+        timeless(&ran["matched"]),
+        [json!({ "execute": "&0016", "location": "rom 1 &0016" })],
+        "{ran}"
+    );
+    for (condition, refusal) in [
+        (
+            json!({ "write": "ram &1C123", "to": "&C200" }),
+            "{\"write\":\"ram &1C123\",\"to\":\"&C200\"} runs from a location in ram to \
+             \"&C200\"; give to as a location in ram too",
+        ),
+        (
+            json!({ "write": "&C123", "to": "ram &1C200" }),
+            "{\"write\":\"&C123\",\"to\":\"ram &1C200\"} runs from an address to a location; \
+             give to as an address too, or both as locations in one memory",
+        ),
+        (
+            json!({ "execute": "rom 1 &0010", "to": "rom 0 &0020" }),
+            "{\"execute\":\"rom 1 &0010\",\"to\":\"rom 0 &0020\"} runs from a location in rom \
+             1 to \"rom 0 &0020\"; give to as a location in rom 1 too",
+        ),
+        (
+            json!({ "read": "ram &1C200", "to": "ram &1C100" }),
+            "{\"read\":\"ram &1C200\",\"to\":\"ram &1C100\"} runs from ram &1C200 down to ram \
+             &1C100; a range must run upward",
+        ),
+    ] {
+        assert_eq!(
+            session.refusal(
+                "run",
+                json!({ "handle": handle, "ticks": 1, "until": [condition] })
+            ),
+            format!("until[0]: {refusal}; {CONDITION_FORMS}")
+        );
+    }
 }
 
 // The stand-in firmware is zeros, NOPs from &0000 on, each beginning at an
@@ -8441,10 +9369,10 @@ fn a_file_holds_what_gather_and_count_would_have_listed() {
 // What a count by range answers, folded from the places a count by address
 // lists, in their order: a place joins a range of its kind where its bytes
 // begin inside the range's or right after them, the processor reaching it at
-// an address the same distance from where the RAM, or the same ROM, holds it
-// as the range's first place is. An instruction's bytes are those it first
-// ran with, which the programs folded here fetch from one memory each, and
-// on a Spectrum, whose places name no ROM, they keep to the ROM or the RAM.
+// an address the same distance from its offset in its memory as the range's
+// first place is. An instruction's bytes are those it first ran with, which
+// the programs folded here fetch from one memory each, and on a 48K, whose
+// places give no location, they keep to the ROM or the RAM.
 fn ranges_of(places: &[Value]) -> Vec<Value> {
     let every_kind = ["execute", "read", "write", "in", "out", "psg", "crtc"];
     let kind = |place: &Value| {
@@ -8458,11 +9386,16 @@ fn ranges_of(places: &[Value]) -> Vec<Value> {
         given.as_u64().unwrap_or_else(|| after_ampersand(given, 4))
     };
     let apart = |place: &Value| {
-        let held = place.get("ram").map_or(number(place), |ram| {
-            u64::from_str_radix(&ram.as_str().unwrap()[1..], 16).unwrap()
-        });
-        let rom = place.get("rom").map(Value::to_string);
-        (kind(place), rom, held as i64 - number(place) as i64)
+        let (memory, offset) = place
+            .get("location")
+            .map_or((None, number(place)), |location| {
+                let (memory, offset) = location.as_str().unwrap().rsplit_once(" &").unwrap();
+                (
+                    Some(memory.to_owned()),
+                    u64::from_str_radix(offset, 16).unwrap(),
+                )
+            });
+        (kind(place), memory, offset as i64 - number(place) as i64)
     };
     let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by_key(|index| (apart(&places[*index]), number(&places[*index])));
@@ -8496,10 +9429,8 @@ fn ranges_of(places: &[Value]) -> Vec<Value> {
             } else {
                 ampersand(u16::try_from(last).unwrap())
             };
-            for memory in ["rom", "ram"] {
-                if let Some(holder) = place.get(memory) {
-                    range[memory] = holder.clone();
-                }
+            if let Some(location) = place.get("location") {
+                range["location"] = location.clone();
             }
             range["places"] = json!(held);
             range["count"] = json!(matched);
@@ -8698,10 +9629,10 @@ fn an_instruction_covers_the_bytes_its_own_memory_held() {
     assert_eq!(
         ran["ranges"],
         json!([
-            { "execute": "&3FFF", "to": "&3FFF", "places": 1, "count": 1 },
-            { "execute": "&4001", "to": "&4001", "places": 1, "count": 1 },
-            { "execute": "&4002", "to": "&4005", "ram": "&10002", "places": 2, "count": 2 },
-            { "execute": "&4007", "to": "&4007", "places": 1, "count": 1 },
+            { "execute": "&3FFF", "to": "&3FFF", "location": "ram &3FFF", "places": 1, "count": 1 },
+            { "execute": "&4001", "to": "&4001", "location": "ram &4001", "places": 1, "count": 1 },
+            { "execute": "&4002", "to": "&4005", "location": "ram &10002", "places": 2, "count": 2 },
+            { "execute": "&4007", "to": "&4007", "location": "ram &4007", "places": 1, "count": 1 },
         ]),
         "{ran}"
     );
@@ -8803,16 +9734,16 @@ fn a_range_keeps_to_the_memory_that_holds_it() {
     assert_eq!(
         ran["ranges"],
         json!([
-            { "read": "&3FF8", "to": "&3FFF", "rom": "lower", "places": 8, "count": 8 },
-            { "read": "&4000", "to": "&4007", "places": 8, "count": 8 },
-            { "read": "&4000", "to": "&4007", "ram": "&10000", "places": 8, "count": 8 },
-            { "read": "&4000", "to": "&4007", "ram": "&14000", "places": 8, "count": 8 },
-            { "read": "&7FF8", "to": "&7FFF", "ram": "&13FF8", "places": 8, "count": 8 },
-            { "read": "&8000", "to": "&8007", "places": 8, "count": 8 },
-            { "write": "&9000", "to": "&900F", "places": 16, "count": 16 },
-            { "write": "&9100", "to": "&910F", "places": 16, "count": 16 },
-            { "write": "&9200", "to": "&9207", "places": 8, "count": 8 },
-            { "write": "&9300", "to": "&9307", "places": 8, "count": 8 },
+            { "read": "&3FF8", "to": "&3FFF", "location": "lower rom &3FF8", "places": 8, "count": 8 },
+            { "read": "&4000", "to": "&4007", "location": "ram &4000", "places": 8, "count": 8 },
+            { "read": "&4000", "to": "&4007", "location": "ram &10000", "places": 8, "count": 8 },
+            { "read": "&4000", "to": "&4007", "location": "ram &14000", "places": 8, "count": 8 },
+            { "read": "&7FF8", "to": "&7FFF", "location": "ram &13FF8", "places": 8, "count": 8 },
+            { "read": "&8000", "to": "&8007", "location": "ram &8000", "places": 8, "count": 8 },
+            { "write": "&9000", "to": "&900F", "location": "ram &9000", "places": 16, "count": 16 },
+            { "write": "&9100", "to": "&910F", "location": "ram &9100", "places": 16, "count": 16 },
+            { "write": "&9200", "to": "&9207", "location": "ram &9200", "places": 8, "count": 8 },
+            { "write": "&9300", "to": "&9307", "location": "ram &9300", "places": 8, "count": 8 },
         ]),
         "{ran}"
     );
@@ -9202,22 +10133,25 @@ fn a_typed_key_is_held_and_let_go_for_the_frames_the_command_line_takes() {
 // partway through the last stretch, a key's letting go, does not end the
 // typing there. The loop counts BC down from &3495, 26 T-states a pass
 // (UM0080), some five frames, and a key is held for 3 and let go for 6.
+// A +2's frames are its own, as long as each takes.
 #[test]
 fn typing_takes_its_ticks_though_the_processor_halts_for_good() {
     let program = [
         DI, LD_BC, 0x95, 0x34, DEC_BC, LD_A_B, OR_C, JR_NZ, 0xFB, HALT,
     ];
-    let roms = Roms::programmed("spectrum48.rom", &program);
-    let mut session = Session::start(&roms);
-    let handle = session.open("spectrum48");
-    let typed = session.answer("type", json!({ "handle": handle, "text": "a" }));
-    assert_eq!(typed["stopped"], "typed", "{typed}");
-    let ticks = typed["ticks"].as_u64().unwrap();
-    assert!(
-        (9 * SPECTRUM_FRAME_TICKS..9 * SPECTRUM_FRAME_TICKS + 4).contains(&ticks),
-        "{typed}"
-    );
-    assert_eq!(session.inspect(&handle, "cpu.halted"), true);
+    for (file, name, frame) in [
+        ("spectrum48.rom", "spectrum48", SPECTRUM_FRAME_TICKS),
+        ("spectrumplus2-0.rom", "spectrumplus2", PLUS2_FRAME_TICKS),
+    ] {
+        let roms = Roms::programmed(file, &program);
+        let mut session = Session::start(&roms);
+        let handle = session.open(name);
+        let typed = session.answer("type", json!({ "handle": handle, "text": "a" }));
+        assert_eq!(typed["stopped"], "typed", "{typed}");
+        let ticks = typed["ticks"].as_u64().unwrap();
+        assert!((9 * frame..9 * frame + 4).contains(&ticks), "{typed}");
+        assert_eq!(session.inspect(&handle, "cpu.halted"), true);
+    }
 }
 
 // A stretch of typing that ends in a chain of prefixes ends the typing
@@ -9680,13 +10614,17 @@ const COUNTING_EDGES: [u8; 23] = [
     JR_Z, 0xF9, LD_E_A, INC_HL, LD_HL_TO, 0x00, 0x80, JR, 0xF2,
 ];
 
-// The cassette's leader tape, 5.7s at 3500 ticks a millisecond
+// The cassette's leader tape, 5.7s of a 48K's 3500 ticks a millisecond
 // (colophon-emulator's tzx.c, LEADER_MILLISECONDS, at 920e5d5). The reader
 // plays it as silence before the image, less the silence the image keeps
 // before its first edge (leader_still_wanted), of which a .tap's first pulse,
 // low, is part; so an image that keeps less than this sounds its first edge
-// this many ticks after PLAY.
+// this many ticks after PLAY. A +2's clock runs at 3546895 ticks a second,
+// and the reader plays the leader and every pulse at the machine's clock, the
+// format's timings being "according to a 3.5MHz clock" (tzx.h and tzx.c, at
+// e2c7278), its ticks turned into the machine's and rounded down.
 const LEADER_TICKS: u64 = 5700 * 3500;
+const PLUS2_LEADER_TICKS: u64 = 5700 * 3_546_895 / 1000;
 
 // The edges a counting program counts into &8000 over a run of these ticks,
 // and the tick the run ends at.
@@ -9718,40 +10656,130 @@ fn edges_around(
 // 2168 tstates" (16K/48K reference), each pulse after the first an edge. The
 // cassette's leader tape comes first, so ten frames from PLAY hear no edge,
 // and the ten frames centred on the leader tape's end hear the tape's first
-// edge and the 161 in the 349440 ticks after it, 162; the program counts each
-// well inside its pulse. The emulator's reader plays a .tap's blocks as the
-// TZX format's standard block, ID 10, which is followed by a "Pause after
-// this block (ms.) {1000}" ("TZX format" v1.20,
-// https://worldofspectrum.net/TZXformat.html), so 265 frames past the leader
-// tape, with the header's 250 frames of leader and its 19 bytes behind it,
-// the tape is silent for ten frames, and a tape put in in its place plays
-// from its own start.
+// edge and the 161 in the 349440 ticks after it, 162; on a +2, the 161 in
+// the 354540 ticks of its five frames after it, each pulse 2197 of its own
+// ticks; the program counts each well inside its pulse. The emulator's
+// reader plays a .tap's blocks as the TZX format's standard block, ID 10,
+// which is followed by a "Pause after this block (ms.) {1000}" ("TZX format"
+// v1.20, https://worldofspectrum.net/TZXformat.html), so 265 frames past the
+// leader tape, with the header's 250 frames of leader and its 19 bytes
+// behind it, the tape is silent for ten frames, and a tape put in in its
+// place plays from its own start.
 #[test]
 fn a_tape_plays_from_the_tick_it_goes_into_the_deck() {
-    let roms = Roms::programmed("spectrum48.rom", &COUNTING_EDGES);
-    let tape = program_tape(b"TEST      ", 10, &poking_program());
-    let path = roms.write("program.tap", &tape);
-    let mut session = Session::start(&roms);
-    let handle = session.open("spectrum48");
-    let (ten, half) = (10 * SPECTRUM_FRAME_TICKS, 5 * SPECTRUM_FRAME_TICKS);
-    let (counted, inserted) = edges(&mut session, &handle, ten);
-    assert_eq!(counted, 0);
-    assert_eq!(
-        session.answer("tape_insert", json!({ "handle": handle, "path": path })),
-        json!({ "handle": handle, "tick": inserted, "path": path, "sha256": sha256(&tape) })
-    );
-    let (counted, tick) = edges(&mut session, &handle, ten);
-    assert_eq!(counted, 0);
-    let first_edge = inserted + LEADER_TICKS;
-    let (counted, tick) = edges_around(&mut session, &handle, tick, first_edge, half);
-    assert_eq!(counted, 162);
-    let silent = first_edge + 270 * SPECTRUM_FRAME_TICKS;
-    let (counted, inserted) = edges_around(&mut session, &handle, tick, silent, half);
-    assert_eq!(counted, 0);
-    session.answer("tape_insert", json!({ "handle": handle, "path": path }));
-    let first_edge = inserted + LEADER_TICKS;
-    let (counted, _) = edges_around(&mut session, &handle, inserted, first_edge, half);
-    assert_eq!(counted, 162);
+    for (file, name, frame, leader) in [
+        (
+            "spectrum48.rom",
+            "spectrum48",
+            SPECTRUM_FRAME_TICKS,
+            LEADER_TICKS,
+        ),
+        (
+            "spectrumplus2-0.rom",
+            "spectrumplus2",
+            PLUS2_FRAME_TICKS,
+            PLUS2_LEADER_TICKS,
+        ),
+    ] {
+        let roms = Roms::programmed(file, &COUNTING_EDGES);
+        let tape = program_tape(b"TEST      ", 10, &poking_program());
+        let path = roms.write("program.tap", &tape);
+        let mut session = Session::start(&roms);
+        let handle = session.open(name);
+        let (ten, half) = (10 * frame, 5 * frame);
+        let (counted, inserted) = edges(&mut session, &handle, ten);
+        assert_eq!(counted, 0, "{name}");
+        assert_eq!(
+            session.answer("tape_insert", json!({ "handle": handle, "path": path })),
+            json!({ "handle": handle, "tick": inserted, "path": path, "sha256": sha256(&tape) })
+        );
+        let (counted, tick) = edges(&mut session, &handle, ten);
+        assert_eq!(counted, 0, "{name}");
+        let first_edge = inserted + leader;
+        let (counted, tick) = edges_around(&mut session, &handle, tick, first_edge, half);
+        assert_eq!(counted, 162, "{name}");
+        let silent = first_edge + 270 * frame;
+        let (counted, inserted) = edges_around(&mut session, &handle, tick, silent, half);
+        assert_eq!(counted, 0, "{name}");
+        session.answer("tape_insert", json!({ "handle": handle, "path": path }));
+        let first_edge = inserted + leader;
+        let (counted, _) = edges_around(&mut session, &handle, inserted, first_edge, half);
+        assert_eq!(counted, 162, "{name}");
+    }
+}
+
+// A tape's block &2A, after which "the tape will stop ONLY if the machine is
+// an 48K Spectrum", for "multiloading games that load one level at a time in
+// 48K mode, but load the entire tape at once if in 128K mode" ("TZX format"
+// v1.20), between two standard blocks, ID 10, with no pause after them, each
+// of a flag, a byte and its checksum: 3223 pulses of pilot, two of sync and
+// 24 bits, some 101 frames. The emulator asks the machine as the tape reaches
+// the block, and takes a +2 to be in 48K mode once its bank register is
+// locked, as 48 BASIC locks it (its spectrum.h, spectrum_in_48k_mode). So 150
+// frames past the leader tape, a 48K and a locked +2 hear nothing, and a +2
+// in 128K mode the second block's pilot. A state file kept there opens, its
+// tape played again to where it stood by the machine the file holds, locked
+// or not, rather than by the machine it is read into.
+#[test]
+fn a_tape_stops_at_block_2a_only_in_48k_mode() {
+    let block = |data: &[u8]| {
+        let mut block = vec![0x10, 0, 0];
+        block.extend(u16::try_from(data.len()).unwrap().to_le_bytes());
+        block.extend(data);
+        block
+    };
+    let tape = [
+        b"ZXTape!\x1A\x01\x14".as_slice(),
+        &block(&[0xFF, 0x00, 0xFF]),
+        &[0x2A, 0, 0, 0, 0],
+        &block(&[0xFF, 0x00, 0xFF]),
+    ]
+    .concat();
+    for (file, name, locked, frame, leader, plays_on) in [
+        (
+            "spectrum48.rom",
+            "spectrum48",
+            false,
+            SPECTRUM_FRAME_TICKS,
+            LEADER_TICKS,
+            false,
+        ),
+        (
+            "spectrumplus2-0.rom",
+            "spectrumplus2",
+            false,
+            PLUS2_FRAME_TICKS,
+            PLUS2_LEADER_TICKS,
+            true,
+        ),
+        (
+            "spectrumplus2-0.rom",
+            "spectrumplus2",
+            true,
+            PLUS2_FRAME_TICKS,
+            PLUS2_LEADER_TICKS,
+            false,
+        ),
+    ] {
+        let roms = Roms::programmed(file, &COUNTING_EDGES);
+        roms.write_at("spectrumplus2-1.rom", 0, &COUNTING_EDGES);
+        let path = roms.write("stopping.tzx", &tape);
+        let mut session = Session::start(&roms);
+        let handle = session.open(name);
+        if locked {
+            session.set(&handle, json!({ "bank_register": 0x30 }));
+        }
+        let (_, inserted) = edges(&mut session, &handle, frame);
+        session.answer("tape_insert", json!({ "handle": handle, "path": path }));
+        let past = inserted + leader + 150 * frame;
+        let (counted, _) = edges_around(&mut session, &handle, inserted, past, 5 * frame);
+        assert_eq!(counted > 0, plays_on, "{name}, locked {locked}: {counted}");
+        let state = keep(&mut session, &handle);
+        let path = roms.0.join("past.state");
+        save_state(&mut session, &handle, &state, &path);
+        let opened = open_state(&mut session, name, &path);
+        assert_eq!(opened["machine"], name, "{name}, locked {locked}: {opened}");
+    }
 }
 
 // A record as a CPC's cassette manager writes it: "a leader", of "2048 one
@@ -9977,7 +11005,7 @@ fn a_snapshot_holds_the_machines_ram_as_a_memory_image() {
             .flat_map(|ram| {
                 let peeked = session.answer(
                     "peek",
-                    json!({ "handle": cpc, "ram": format!("&{ram:05X}"), "length": 4096 }),
+                    json!({ "handle": cpc, "address": format!("ram &{ram:04X}"), "length": 4096 }),
                 );
                 bytes_of(peeked["bytes"].as_str().unwrap())
             })
@@ -10052,12 +11080,19 @@ fn a_snapshot_is_written_only_where_no_file_is_and_only_between_instructions() {
             json!({ "handle": twin, "path": unsettled })
         ),
         format!(
-            "{twin} has its stack below the RAM, where the program counter cannot be pushed; a \
-             Spectrum snapshot stores the program counter in the 2 bytes below the stack \
-             pointer, so cpu.sp must be &4002 to &FFFF"
+            "{twin} has its stack where the program counter cannot be pushed whole into the RAM; \
+             a 48K snapshot stores the program counter in the 2 bytes below the stack pointer, \
+             so cpu.sp must be &4002 to &FFFF, or 0"
         )
     );
     assert!(!unsettled.exists());
+    // A stack pointer of 0 pushes to the top of the RAM.
+    session.set(&twin, json!({ "cpu.sp": 0 }));
+    session.answer(
+        "snapshot_save",
+        json!({ "handle": twin, "path": unsettled }),
+    );
+    assert!(unsettled.exists());
 }
 
 // The picture an answer carries beside its JSON.
@@ -10083,7 +11118,7 @@ fn everything(session: &mut Session, handle: &str) -> Vec<Value> {
             let read = session.call(
                 "screen",
                 json!({
-                    "handle": handle, "reading": "linear", "base": base,
+                    "handle": handle, "reading": "linear", "base": format!("ram &{base:04X}"),
                     "width": 128, "height": 512, "mode": 2,
                 }),
             );
@@ -10875,6 +11910,7 @@ fn the_journal_made_again_makes_the_machine_again() {
     for (tool, arguments) in [
         ("set", json!({ "values": { "cpu.b": 7 } })),
         ("poke", json!({ "address": "&9800", "bytes": "AABB" })),
+        ("poke", json!({ "address": "ram &1C000", "bytes": "CCDD" })),
         (
             "run",
             json!({
@@ -10884,6 +11920,10 @@ fn the_journal_made_again_makes_the_machine_again() {
                     "write": "&9000",
                     "to": "&90FF",
                     "when": { "address": "&9050", "bytes": "01" },
+                }],
+                "gather": [{
+                    "write": "ram &9000",
+                    "capture": { "memory": [{ "address": "ram &1C000", "length": 2 }] },
                 }],
             }),
         ),
@@ -10972,7 +12012,7 @@ fn the_journal_made_again_makes_the_machine_again() {
             .collect::<Vec<_>>(),
         asked
     );
-    assert_eq!(entries[4]["file"]["sha256"], sha256(&blank_data_disc()));
+    assert_eq!(entries[5]["file"]["sha256"], sha256(&blank_data_disc()));
     let again = session.answer("machine_open", entries[0]["arguments"].clone())["handle"]
         .as_str()
         .unwrap()
@@ -11034,8 +12074,9 @@ fn the_journal_names_the_snapshot_and_the_tape_by_their_hashes() {
     );
 }
 
-// The journal writes every address after &, whatever form a request gave it
-// in, so that a finding reads alike however it was asked for; a range of one
+// The journal writes every address after &, and every location as its
+// memory's name and its offset after &, whatever form a request gave it in,
+// so that a finding reads alike however it was asked for; a range of one
 // address is that address, a port keeps its mask, and a span captured its
 // length. Values set, and values captured, are kept as given.
 #[test]
@@ -11049,13 +12090,21 @@ fn the_journal_writes_addresses_after_an_ampersand() {
         json!({ "handle": handle, "address": "0x8001", "bytes": "22" }),
     );
     assert_eq!(poked, json!({ "address": "&8001", "length": 1 }));
+    session.answer(
+        "poke",
+        json!({ "handle": handle, "address": "RAM #4002", "bytes": "33" }),
+    );
     let capture = json!({
         "values": ["cpu.sp", "cpu.ixh"],
-        "memory": [{ "address": "#9000" }, { "address": "cpu.sp", "length": 2 }],
+        "memory": [
+            { "address": "#9000" },
+            { "address": "cpu.sp", "length": 2 },
+            { "address": "ram 0x5000" },
+        ],
     });
     let ran = json!({
         "ticks": 100,
-        "until": [{ "execute": 4096, "to": "#1FFF", "memory": "rom", "capture": capture }],
+        "until": [{ "execute": "ROM #1000", "to": "rom 0x1FFF", "capture": capture }],
         "gather": [{ "write": "$9000", "to": "&9000" }, { "out": 254, "mask": 1 }],
         "gather_last": true,
         "count": [{ "in": "#FE", "mask": "0x1" }],
@@ -11084,17 +12133,18 @@ fn the_journal_writes_addresses_after_an_ampersand() {
         [
             json!({ "address": "&8000", "bytes": "11" }),
             json!({ "address": "&8001", "bytes": "22" }),
+            json!({ "address": "ram &4002", "bytes": "33" }),
             json!({
                 "ticks": 100,
                 "until": [{
-                    "execute": "&1000",
-                    "to": "&1FFF",
-                    "memory": "rom",
+                    "execute": "rom &1000",
+                    "to": "rom &1FFF",
                     "capture": {
                         "values": ["cpu.sp", "cpu.ixh"],
                         "memory": [
                             { "address": "&9000", "length": 1 },
                             { "address": "cpu.sp", "length": 2 },
+                            { "address": "ram &5000", "length": 1 },
                         ],
                     },
                 }],
@@ -11275,7 +12325,7 @@ fn every_firmware_file_is_named_by_the_hash_the_emulator_pins_it_to() {
             pinned.then(|| (file.to_owned(), hash.to_owned()))
         })
         .collect();
-    assert_eq!(pins.len(), 5, "{pins:?}");
+    assert_eq!(pins.len(), 7, "{pins:?}");
     let roms = firmware();
     let mut session = Session::reading(&roms);
     for machine in MACHINES {
@@ -11489,6 +12539,38 @@ fn a_spectrum_run_from_a_snapshot_stands_where_the_command_line_leaves_it() {
         expected[at] = 0;
     }
     assert_eq!(memory, expected);
+}
+
+// A .z80 and a .szx, which neither the server nor the command line writes,
+// are opened by each and run, and each saves the machine alike: Mark
+// Woodmass's IFF2 Bug as a 48K's .z80, and Richard and Tim Butler's 128K
+// timing tests as a .szx a +2 opens, both as the emulator's programs tier
+// fetches them (its tools/fetch-programs.sh). The command line runs a
+// Spectrum's frame as its ULA's frame's ticks (its cli/main.c,
+// spectrum_run_frames).
+#[test]
+#[ignore = "needs the emulator's fetched firmware and programs and its command line: make test-firmware"]
+fn a_z80_and_a_szx_run_to_where_the_command_line_runs_them() {
+    let scratch = Roms::new(&[]);
+    let mut session = Session::reading(&firmware());
+    for (machine, file, frame) in [
+        ("spectrum48", "iff2bug.z80", SPECTRUM_FRAME_TICKS),
+        ("spectrumplus2", "butler128.szx", PLUS2_FRAME_TICKS),
+    ] {
+        let path = emulator().join("test/data/programs").join(file);
+        let theirs = scratch.0.join(format!("{machine}-command-line.sna"));
+        command_line_run(machine, &path, 10, &theirs);
+        let handle = session.open_from(machine, &path);
+        session.run(&handle, json!({ "ticks": 10 * frame }));
+        let ours = scratch.0.join(format!("{machine}-server.sna"));
+        session.answer("snapshot_save", json!({ "handle": handle, "path": ours }));
+        let saved = fs::read(&ours).expect("the server's snapshot");
+        assert!(saved[27..].iter().any(|byte| *byte != 0), "{machine}");
+        assert!(
+            saved == fs::read(&theirs).expect("the command line's"),
+            "{machine}"
+        );
+    }
 }
 
 // MASK-INT, the 48K ROM's handler of the frame's interrupt, counts the frames
@@ -11753,7 +12835,7 @@ fn a_count_by_pc_names_the_instructions_that_clear_the_spectrums_screen() {
 // "if handling the main part of the screen (bit 0 of TV-FLAG reset)" (The
 // Complete Spectrum ROM Disassembly, as SkoolKit gives it,
 // https://skoolkid.github.io/rom/asm/0E44.html). Its source,
-// https://github.com/skoolkid/rom/blob/20260409/sources/rom.skool, puts
+// https://github.com/skoolkid/rom/blob/20261111/sources/rom.skool, puts
 // TV-FLAG at &5C3C and lists thirty-seven instructions from &0E44 to &0E7B
 // and thirty-seven from &0E80 to &0EAB. Called with B 24 and that bit reset,
 // the routine runs each of them, so a count by range finds the two runs of
@@ -11798,7 +12880,7 @@ fn a_count_by_range_finds_the_stretches_of_code_that_clear_the_spectrums_screen(
 }
 
 // The Complete Spectrum ROM Disassembly (rom.skool, as SkoolKit's author
-// keeps it, https://github.com/skoolkid/rom/blob/20260409/sources/rom.skool)
+// keeps it, https://github.com/skoolkid/rom/blob/20261111/sources/rom.skool)
 // gives three routines of the 48K ROM and every place that names each:
 // STACK_BC, at &2D2B, called at &2601, jumped to at &2CB5, &34E4 and &3677,
 // and loaded by LD HL at &34B6; e_to_fp, at &2D4F, jumped to at &2D18,
@@ -11917,7 +12999,7 @@ fn compare_lists_the_bytes_a_character_written_on_the_screen_changes() {
         .iter()
         .map(|(ram, bytes)| {
             json!({
-                "ram": ampersand(*ram),
+                "location": format!("ram &{ram:04X}"),
                 "bytes": bytes.iter().map(|byte| format!("{byte:02X}")).collect::<String>(),
                 "against": "00".repeat(bytes.len()),
             })
@@ -11928,7 +13010,7 @@ fn compare_lists_the_bytes_a_character_written_on_the_screen_changes() {
         compare(
             &mut session,
             &written,
-            json!({ "state": before, "ram": "&C000", "to": "&FFFF" })
+            json!({ "state": before, "location": "ram &C000", "to": "ram &FFFF" })
         ),
         screen
     );
@@ -11936,7 +13018,7 @@ fn compare_lists_the_bytes_a_character_written_on_the_screen_changes() {
         compare(
             &mut session,
             &written,
-            json!({ "other": unwritten, "ram": "&C000", "to": "&FFFF" })
+            json!({ "other": unwritten, "location": "ram &C000", "to": "ram &FFFF" })
         ),
         screen
     );
@@ -12045,13 +13127,16 @@ fn a_listing_keeps_to_the_entries_of_each_cpcs_main_jumpblock() {
             .step_by(3)
             .take_while(|restart| matches!(**restart, LOW_JUMP | FAR_CALL))
             .count();
-        for (lower_rom_enabled, form) in [(true, "address"), (false, "address"), (true, "ram")] {
+        for (lower_rom_enabled, form, from) in [
+            (true, "address", "&BB00"),
+            (false, "address", "&BB00"),
+            (true, "location", "ram &BB00"),
+        ] {
             session.set(
                 &handle,
                 json!({ "gate_array.lower_rom_enabled": lower_rom_enabled }),
             );
-            let mut arguments = json!({ "handle": handle, "instructions": entries });
-            arguments[form] = json!("&BB00");
+            let arguments = json!({ "handle": handle, "address": from, "instructions": entries });
             let listed = session.answer("disassemble", arguments);
             let listed = listed["instructions"].as_array().unwrap();
             assert_eq!(listed.len(), 2 * entries, "{machine}");
@@ -12066,9 +13151,15 @@ fn a_listing_keeps_to_the_entries_of_each_cpcs_main_jumpblock() {
                         (entry + 1, format!("DEFW &{word:04X}"))
                     }
                 };
+                let at = format!("&{:04X}", 0xBB00 + offset);
+                let at = if form == "location" {
+                    format!("ram {at}")
+                } else {
+                    at
+                };
                 assert_eq!(
                     (&instruction[form], &instruction["text"]),
-                    (&json!(format!("&{:04X}", 0xBB00 + offset)), &json!(text)),
+                    (&json!(at), &json!(text)),
                     "{machine}, lower ROM enabled {lower_rom_enabled}, {form}"
                 );
             }
@@ -12190,7 +13281,7 @@ fn basic_prints_through_txt_output_a_character_at_a_time() {
         json!({
             "frames": 10,
             "keys": ["RETURN"],
-            "gather": [{ "execute": "&13FE", "memory": "rom", "capture": { "values": ["cpu.a"] } }],
+            "gather": [{ "execute": "lower rom &13FE", "capture": { "values": ["cpu.a"] } }],
         }),
     );
     let printed: String = ran["gathered"]
@@ -12232,8 +13323,8 @@ fn a_6128s_firmware_walks_its_roms_where_its_listing_does() {
     assert_eq!(
         started,
         [
-            &json!({ "execute": "&C006", "rom": "upper 0" }),
-            &json!({ "execute": "&C006", "rom": "upper 7" }),
+            &json!({ "execute": "&C006", "location": "upper rom 0 &0006" }),
+            &json!({ "execute": "&C006", "location": "upper rom 7 &0006" }),
         ],
         "{ran}"
     );
@@ -12241,18 +13332,21 @@ fn a_6128s_firmware_walks_its_roms_where_its_listing_does() {
         .iter()
         .filter(|seen| seen["pc"] == "&033C")
         .map(|seen| {
-            assert_eq!(seen["pc_rom"], "lower", "{seen}");
-            let amsdos = seen["rom"] == "upper 7";
-            (seen["rom"].clone(), amsdos.then(|| seen["value"].clone()))
+            assert_eq!(seen["pc_location"], "lower rom &033C", "{seen}");
+            let amsdos = seen["location"] == "upper rom 7 &0000";
+            (
+                seen["location"].clone(),
+                amsdos.then(|| seen["value"].clone()),
+            )
         })
         .collect();
     let walked: Vec<(Value, Option<Value>)> = (1..=15)
         .rev()
         .map(|number| {
             if number == 7 {
-                (json!("upper 7"), Some(json!("&01")))
+                (json!("upper rom 7 &0000"), Some(json!("&01")))
             } else {
-                (json!("upper 0"), None)
+                (json!("upper rom 0 &0000"), None)
             }
         })
         .collect();
@@ -12261,13 +13355,13 @@ fn a_6128s_firmware_walks_its_roms_where_its_listing_does() {
         .as_array()
         .expect("a count")
         .iter()
-        .map(|place| (&place["rom"], &place["count"]))
+        .map(|place| (&place["location"], &place["count"]))
         .collect();
     assert_eq!(
         places,
         [
-            (&json!("upper 0"), &json!(1)),
-            (&json!("upper 7"), &json!(1))
+            (&json!("upper rom 0 &0006"), &json!(1)),
+            (&json!("upper rom 7 &0006"), &json!(1))
         ],
         "{ran}"
     );
@@ -12285,17 +13379,14 @@ fn a_6128s_firmware_walks_its_roms_where_its_listing_does() {
 #[ignore = "needs the emulator's fetched firmware and its command line: make test-firmware"]
 fn a_6128s_interrupt_entry_runs_from_its_rom_and_from_its_copy_in_ram() {
     let mut session = Session::reading(&firmware());
-    for (memory, enabled) in [("ram", false), ("rom", true)] {
+    for (memory, enabled) in [("ram", false), ("lower rom", true)] {
         let handle = session.open("cpc6128");
+        let location = format!("{memory} &0038");
         let ran = session.run(
             &handle,
-            json!({ "frames": 100, "until": [{ "execute": "&0038", "memory": memory }] }),
+            json!({ "frames": 100, "until": [{ "execute": location }] }),
         );
-        let entry = if enabled {
-            json!({ "execute": "&0038", "rom": "lower" })
-        } else {
-            json!({ "execute": "&0038" })
-        };
+        let entry = json!({ "execute": "&0038", "location": location });
         assert_eq!(timeless(&ran["matched"]), [entry], "{ran}");
         assert_eq!(
             session.inspect(&handle, "gate_array.lower_rom_enabled"),
@@ -12308,17 +13399,17 @@ fn a_6128s_interrupt_entry_runs_from_its_rom_and_from_its_copy_in_ram() {
         &handle,
         json!({ "frames": 100, "count": [{ "execute": "&0038" }] }),
     );
-    let places: Vec<(Option<&Value>, &Value)> = ran["counted"]
+    let places: Vec<(&Value, &Value)> = ran["counted"]
         .as_array()
         .expect("a count")
         .iter()
-        .map(|place| (place.get("rom"), &place["bytes"]))
+        .map(|place| (&place["location"], &place["bytes"]))
         .collect();
     assert_eq!(
         places,
         [
-            (None, &json!("C341B9")),
-            (Some(&json!("lower")), &json!("C341B9"))
+            (&json!("ram &0038"), &json!("C341B9")),
+            (&json!("lower rom &0038"), &json!("C341B9"))
         ],
         "{ran}"
     );
@@ -12330,7 +13421,7 @@ fn a_6128s_interrupt_entry_runs_from_its_rom_and_from_its_copy_in_ram() {
 // configuration 0, as Machine.asm leaves them ("select ram configuration 0",
 // &062D; "select mode 1, lower rom on, upper rom off", &0644); a write
 // reaches the RAM beneath an enabled ROM ("The Gate Array", Grim), so each
-// names its byte by its own address alone. Then &004E writes &C7 over the
+// gives the RAM's byte at its own address. Then &004E writes &C7 over the
 // USER RESTART at &0030.
 #[test]
 #[ignore = "needs the emulator's fetched firmware and its command line: make test-firmware"]
@@ -12346,10 +13437,19 @@ fn a_6128s_firmware_copies_its_restarts_into_the_ram_beneath_its_rom() {
         .rev()
         .map(|address| {
             let value = format!("&{:02X}", rom[usize::from(address)]);
-            json!({ "write": ampersand(address), "value": value, "pc": "&0049", "pc_rom": "lower" })
+            json!({
+                "write": ampersand(address),
+                "location": format!("ram &{address:04X}"),
+                "value": value,
+                "pc": "&0049",
+                "pc_location": "lower rom &0049",
+            })
         })
         .collect();
-    copied.push(json!({ "write": "&0030", "value": "&C7", "pc": "&004E", "pc_rom": "lower" }));
+    copied.push(json!({
+        "write": "&0030", "location": "ram &0030", "value": "&C7", "pc": "&004E",
+        "pc_location": "lower rom &004E",
+    }));
     assert_eq!(timeless(&ran["gathered"]), copied, "{ran}");
 }
 
@@ -12453,10 +13553,10 @@ fn each_machines_monitor_shows_what_the_command_lines_screenshot_does() {
         let path = scratch.0.join(format!("{name}.png"));
         let (width, height, colours) = command_line_screenshot(name, 100, &path);
         let handle = session.open(name);
-        let frame = if name.starts_with("cpc") {
-            CPC_FRAME_TICKS
-        } else {
-            SPECTRUM_FRAME_TICKS
+        let frame = match name {
+            "spectrum48" => SPECTRUM_FRAME_TICKS,
+            "spectrumplus2" => PLUS2_FRAME_TICKS,
+            _ => CPC_FRAME_TICKS,
         };
         session.run(&handle, json!({ "ticks": 100 * frame }));
         let (_, monitor) = session.pictured("monitor", json!({ "handle": handle }));
@@ -12493,7 +13593,7 @@ fn the_firmwares_screen_is_the_6845s_reading_of_its_memory() {
             &drawn["width"],
             &drawn["height"]
         ),
-        (&ampersand(0xC000), &json!(1), &json!(80), &json!(200))
+        (&json!("ram &C000"), &json!(1), &json!(80), &json!(200))
     );
     let inks: Vec<u8> = drawn["palette"]
         .as_array()
@@ -12690,15 +13790,21 @@ fn text_typed_leaves_the_screen_the_command_lines_typing_leaves() {
 // Spectrum's PRINT-A-2 at &15F2 the character RST &10 hands it and the
 // digits OUT-CODE hands it, which never pass through RST &10 (The Complete
 // Spectrum ROM Disassembly). The instructions' own gathering is run, at
-// either entry. Each machine prints 7 and its prompt after
-// PRINT 7 and RETURN or ENTER, the key held 3 frames as type holds one.
+// each entry they name, and at RST &10. Each machine prints 7 and its prompt
+// after PRINT 7 and RETURN or ENTER, the key held 3 frames as type holds
+// one; a +2 in 128 BASIC, reached from its menu as type's description says,
+// prints through its ROM 1, the 48K BASIC ROM.
 #[test]
 #[ignore = "needs the emulator's fetched firmware: make test-firmware"]
-fn what_either_machine_prints_is_read_where_the_instructions_say() {
+fn what_each_machine_prints_is_read_where_the_instructions_say() {
     let mut session = Session::reading(&firmware());
     let discovered = session.result("server/discover", json!({}));
     let instructions = discovered["instructions"].as_str().expect("instructions");
-    for named in ["TXT OUTPUT (&BB5A)", "PRINT-A-2 at &15F2"] {
+    for named in [
+        "TXT OUTPUT (&BB5A)",
+        "`\"rom &15F2\"` on a spectrum48",
+        "`\"rom 1 &15F2\"` on a spectrumplus2",
+    ] {
         assert!(instructions.contains(named), "{named}");
     }
     let example = instructions
@@ -12706,12 +13812,23 @@ fn what_either_machine_prints_is_read_where_the_instructions_say() {
         .nth(1)
         .and_then(|after| after.split('`').next())
         .expect("a gathering");
-    for (machine, frames, text, key, entries) in [
-        ("cpc6128", 78, "PRINT 7", "RETURN", &["&BB5A"][..]),
-        ("spectrum48", 128, "p7", "ENTER", &["&15F2", "&0010"]),
+    for (machine, text, key, entries) in [
+        ("cpc6128", "PRINT 7", "RETURN", &["&BB5A"][..]),
+        ("spectrum48", "p7", "ENTER", &["rom &15F2", "&0010"]),
+        ("spectrumplus2", "print 7", "ENTER", &["rom 1 &15F2"]),
     ] {
         let handle = session.open(machine);
-        session.run(&handle, json!({ "frames": frames }));
+        match machine {
+            "cpc6128" => session.run(&handle, json!({ "frames": 78 })),
+            "spectrum48" => session.run(&handle, json!({ "frames": 128 })),
+            _ => {
+                session.run(&handle, json!({ "frames": 89 }));
+                session.run(&handle, json!({ "frames": 3, "keys": ["CAPS", "6"] }));
+                session.run(&handle, json!({ "frames": 6 }));
+                session.answer("type", json!({ "handle": handle, "text": "\n" }));
+                session.run(&handle, json!({ "frames": 18 }))
+            }
+        };
         session.answer("type", json!({ "handle": handle, "text": text }));
         let gather: Vec<Value> = entries
             .iter()
@@ -12734,13 +13851,15 @@ fn what_either_machine_prints_is_read_where_the_instructions_say() {
             }
         }
         let read = |entry: &str| printed.get(entry).cloned().unwrap_or_default();
-        if machine == "cpc6128" {
-            assert!(read("&BB5A").contains(" 7 \r\nReady"), "{printed:?}");
-        } else {
-            assert!(read("&15F2").contains("7\r0 OK, 0:1"), "{printed:?}");
-            assert!(read("&0010").contains(" OK, "), "{printed:?}");
-            let digit = |character: char| character.is_ascii_digit();
-            assert!(!read("&0010").contains(digit), "{printed:?}");
+        match machine {
+            "cpc6128" => assert!(read("&BB5A").contains(" 7 \r\nReady"), "{printed:?}"),
+            "spectrum48" => {
+                assert!(read("&15F2").contains("7\r0 OK, 0:1"), "{printed:?}");
+                assert!(read("&0010").contains(" OK, "), "{printed:?}");
+                let digit = |character: char| character.is_ascii_digit();
+                assert!(!read("&0010").contains(digit), "{printed:?}");
+            }
+            _ => assert_eq!(read("&15F2"), "7\r0 OK, 0:1", "{printed:?}"),
         }
     }
 }
@@ -12858,6 +13977,53 @@ fn a_spectrum_typed_at_answers_in_its_own_font() {
                 }),
             );
             let cpu = session.inspect(&handle, "cpu");
+            let at = cpu["h"].as_u64().unwrap() * 256 + cpu["l"].as_u64().unwrap();
+            bytes_of(&session.peek(&handle, json!(at), 1))[0]
+        })
+        .collect();
+    assert_eq!(shown, four);
+}
+
+// The same answer from a +2's 128 BASIC, reached from the menu it boots to:
+// the menu "moves on the cursor keys and chooses on ENTER", and the command
+// line's `\d\n` "moves down to 128 BASIC", typed after "89" frames, the +2's
+// default, and 128 BASIC "reads the keyboard once a `--wait` of 12 frames has
+// followed the `--type` that chose it", 18 in the command line's own example
+// (the emulator's docs/command-line.en.md). `\d` is 6 held with CAPS SHIFT,
+// as the legend over 6 reads (its cli/main.c), held and let go for the
+// frames type takes. 128 BASIC leaves the command on the picture's top line
+// and answers on the next, whose addresses are those a 48K's PIXEL-ADD finds
+// from y 167 down, both ULAs reading the screen alike from &4000, and the
+// font is ROM 1's, the 48K BASIC ROM, where CHARS points.
+#[test]
+#[ignore = "needs the emulator's fetched firmware and its command line: make test-firmware"]
+fn a_plus2_typed_at_in_128_basic_answers_in_its_own_font() {
+    let mut session = Session::reading(&firmware());
+    let handle = session.open("spectrumplus2");
+    session.run(&handle, json!({ "frames": 89 }));
+    session.run(&handle, json!({ "frames": 3, "keys": ["CAPS", "6"] }));
+    session.run(&handle, json!({ "frames": 6 }));
+    session.answer("type", json!({ "handle": handle, "text": "\n" }));
+    session.run(&handle, json!({ "frames": 18 }));
+    session.answer("type", json!({ "handle": handle, "text": "print 2+2\n" }));
+    session.run(&handle, json!({ "frames": 10 }));
+    let chars = bytes_of(&session.peek(&handle, json!(23606), 2));
+    let font = usize::from(u16::from_le_bytes([chars[0], chars[1]])) + 256;
+    let rom = fs::read(firmware().join("spectrumplus2-1.rom")).expect("ROM 1");
+    let at = font + 8 * usize::from(b'4' - b' ');
+    let four = rom[at..at + 8].to_vec();
+    let forty_eight = session.open("spectrum48");
+    let shown: Vec<u8> = (0..8)
+        .map(|line| {
+            session.answer(
+                "call",
+                json!({
+                    "handle": forty_eight,
+                    "address": "&22AA",
+                    "values": { "cpu.b": 167 - line, "cpu.c": 0 },
+                }),
+            );
+            let cpu = session.inspect(&forty_eight, "cpu");
             let at = cpu["h"].as_u64().unwrap() * 256 + cpu["l"].as_u64().unwrap();
             bytes_of(&session.peek(&handle, json!(at), 1))[0]
         })
@@ -13225,7 +14391,7 @@ fn a_cpc_read_from_its_snapshot_finds_its_disc_controller_as_at_power_on() {
 }
 
 // A run by frames ends just past the retrace, which comes inside the handler
-// of the frame's interrupt on either machine's firmware, IFF1 clear, and a
+// of the frame's interrupt on a CPC's and a 48K's firmware, IFF1 clear, and a
 // routine called there runs with no interrupt, where one called with IFF1
 // and IFF2 set has its handler, at &0038 (UM0080) in the interrupt mode 1
 // both firmwares use, run within the call. The routine waits on DJNZ,

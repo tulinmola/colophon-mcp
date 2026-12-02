@@ -6,20 +6,20 @@ license = "MIT"
 publish = false
 
 [dependencies]
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 png = "=0.18.1"
-rmcp = { version = "=3.5.1", default-features = false, features = ["server", "macros", "transport-io"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "macros", "transport-io"] }
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 serde_path_to_error = "=0.1.20"
-sha2 = "=0.11.1"
-tokio = { version = "=1.53.3", features = ["macros", "rt", "io-std", "sync"] }
+sha2 = "=0.11.3"
+tokio = { version = "=1.54.1", features = ["macros", "rt", "io-std", "sync"] }
 
 [build-dependencies]
 bindgen = { version = "=0.73.2", default-features = false, features = ["runtime"] }
-cc = { version = "=1.8.0", features = ["parallel"] }
-syn = { version = "=3.0.9", features = ["full"] }
+cc = { version = "=1.12.0", features = ["parallel"] }
+syn = { version = "=3.0.10", features = ["full"] }
 
 # The tests spend much of their time in the crates this one depends on,
 # which an edit to this crate never recompiles. Measured: the protocol tests

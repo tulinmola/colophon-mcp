@@ -3,8 +3,8 @@ use std::os::raw::c_char;
 use serde_json::Value;
 
 use crate::emulator::{
-    CPC_TICKS_PER_STANDARD_FRAME, SPECTRUM_TICKS_PER_FRAME, cpc_key_for_character,
-    spectrum_key_for_character, spectrum_shift, spectrum_shift_SPECTRUM_NO_SHIFT as NO_SHIFT,
+    CPC_TICKS_PER_STANDARD_FRAME, cpc_key_for_character, spectrum_key_for_character,
+    spectrum_shift, spectrum_shift_SPECTRUM_NO_SHIFT as NO_SHIFT,
     spectrum_shift_SPECTRUM_WITH_CAPS_SHIFT as WITH_CAPS_SHIFT,
 };
 
@@ -77,8 +77,7 @@ pub fn cpc_typing() -> (u64, u64) {
     (FRAMES_KEY_HELD_CPC * frame, FRAMES_KEY_RELEASED_CPC * frame)
 }
 
-pub fn spectrum_typing() -> (u64, u64) {
-    let frame = u64::from(SPECTRUM_TICKS_PER_FRAME);
+pub fn spectrum_typing(frame: u64) -> (u64, u64) {
     (
         FRAMES_KEY_HELD_SPECTRUM * frame,
         FRAMES_KEY_RELEASED_SPECTRUM * frame,
@@ -202,13 +201,20 @@ pub fn cpc_keystroke(machine: &str, character: char) -> Result<Keystroke, String
 }
 
 // A Spectrum types a character as spectrum_key_for_character finds it, and
-// ENTER for a newline, the one escape the command line takes on a Spectrum
-// that names a key.
+// ENTER, DELETE and BREAK for the three control characters the command line
+// types by its escapes \n, \b and \e, the last two with CAPS SHIFT, as the
+// legends over 0 and SPACE read.
 pub fn spectrum_keystroke(machine: &str, character: char) -> Result<Keystroke, String> {
-    if character == '\n' {
+    let control = match character {
+        '\n' => Some(("ENTER", None)),
+        '\u{8}' => Some(("0", Some(spectrum_named("CAPS")))),
+        '\u{1b}' => Some(("SPACE", Some(spectrum_named("CAPS")))),
+        _ => None,
+    };
+    if let Some((name, shift)) = control {
         return Ok(Keystroke {
-            key: spectrum_named("ENTER"),
-            shift: None,
+            key: spectrum_named(name),
+            shift,
         });
     }
     let ascii = u8::try_from(character)
@@ -297,6 +303,28 @@ mod tests {
                 defined_key(&spectrum, macro_name),
                 spectrum_named(name),
                 "{macro_name}"
+            );
+        }
+    }
+
+    // A Spectrum types DELETE and BREAK as the command line types its
+    // escapes \b and \e: the key its table pairs each with, read from its
+    // source, held with CAPS SHIFT.
+    #[test]
+    fn a_spectrums_control_characters_are_the_command_lines_escapes() {
+        let command_line = emulator_source("cli/main.c");
+        for (character, escape) in [('\u{8}', 'b'), ('\u{1b}', 'e')] {
+            let (_, paired) = command_line
+                .split_once(&format!("{{'{escape}', '"))
+                .unwrap_or_else(|| panic!("no escape \\{escape}"));
+            let carried = paired.chars().next().expect("its key's character");
+            assert_eq!(
+                spectrum_keystroke("spectrum48", character),
+                Ok(Keystroke {
+                    key: spectrum_keystroke("spectrum48", carried).unwrap().key,
+                    shift: Some(spectrum_named("CAPS"))
+                }),
+                "\\{escape}"
             );
         }
     }

@@ -85,8 +85,8 @@ fn character_of(base: u32) -> u32 {
 // What was asked, with the rest read from the machine as it stands: the
 // geometry from the 6845, as colophon-archive's Cpc.video() reads it, and
 // the mode in force and the inks from the Gate Array. What is given is held
-// to its bounds by whoever gives it, save a base, which only the machine's
-// RAM bounds.
+// to its bounds by whoever gives it, a base to the RAM's, save that a base
+// for the video reading must be a display start.
 pub fn settle(asked: &Asked, cpc: &cpc_t) -> Result<Screen, String> {
     let registers = &cpc.crtc.registers;
     let video = asked.reading == Reading::Video;
@@ -120,16 +120,9 @@ pub fn settle(asked: &Asked, cpc: &cpc_t) -> Result<Screen, String> {
     let (base, start) = match asked.base {
         Some(base) if video && (base >= VIDEO_SPACE || base & RASTER_BITS != 0) => {
             return Err(format!(
-                "&{base:04X} is not a display start; for the video reading a base is &0000 to \
-                 &07FF, &4000 to &47FF, &8000 to &87FF or &C000 to &C7FF, since A13 to A11 carry \
-                 the raster line; linear and columns read the rest of the RAM"
-            ));
-        }
-        Some(base) if base >= cpc.ram_size => {
-            return Err(format!(
-                "&{base:04X} is past &{last:04X}, the end of the RAM; give a base of &{last:04X} \
-                 or below",
-                last = cpc.ram_size - 1
+                "ram &{base:04X} is not a display start; for the video reading a base is ram \
+                 &0000 to &07FF, &4000 to &47FF, &8000 to &87FF or &C000 to &C7FF, since A13 to \
+                 A11 carry the raster line; linear and columns read the rest of the RAM"
             ));
         }
         Some(base) => (base, character_of(base)),

@@ -31,7 +31,7 @@ void mcp_watch_after(mcp_watch_t *watch, const z80_t *cpu, const monitor_t *moni
 
 /* Whether mcp_watch_after can have anything to see after a tick, given the
  * bus before it and after it. It has nothing unless a port read it matched
- * and kept is held, whose byte it follows until the read leaves the bus, or
+ * and kept is held, whose byte it follows until the processor takes it, or
  * one of a request's pins rises, as one does where a request first reaches
  * the bus. */
 static inline bool mcp_watch_sees(const mcp_watch_t *watch, uint64_t before, uint64_t pins) {
@@ -39,7 +39,7 @@ static inline bool mcp_watch_sees(const mcp_watch_t *watch, uint64_t before, uin
   return watch->port_read_held || (raised & (Z80_MREQ | Z80_IORQ | Z80_RD | Z80_WR)) != 0;
 }
 
-/* After a tick that wrote one of a CPC's PSG or 6845 registers: the kind, the
+/* After a tick that wrote one of a PSG's or a 6845's registers: the kind, the
  * register's number, the byte it was given, and whether the register then
  * holds other than it held. */
 void mcp_watch_register(mcp_watch_t *watch, const monitor_t *monitor, uint64_t tick,

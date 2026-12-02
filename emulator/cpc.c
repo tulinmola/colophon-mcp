@@ -84,6 +84,19 @@ uint32_t mcp_cpc_locations(const cpc_t *cpc) {
   return MCP_FIRST_ROM_LOCATION + (2 + highest) * MCP_ROM_BYTES;
 }
 
+uint8_t mcp_cpc_peek_location(const cpc_t *cpc, uint32_t location) {
+  if (location < MCP_FIRST_ROM_LOCATION) {
+    return cpc->ram[location];
+  }
+  uint32_t rom = (location - MCP_FIRST_ROM_LOCATION) / MCP_ROM_BYTES;
+  const uint8_t *chip = rom == 0 ? cpc->lower_rom : cpc->upper_roms[rom - 1];
+  return chip[location % MCP_ROM_BYTES];
+}
+
+static uint8_t peek_location(const void *machine, uint32_t location) {
+  return mcp_cpc_peek_location(machine, location);
+}
+
 /* What the watch sees of a tick, given the bus before it and after it, what a
    write could change as it stood before it, and whether a write to the 6845
    awaited the clock as the tick began. A read held by WAIT writes the PSG again
@@ -153,6 +166,7 @@ mcp_run_t mcp_cpc_run(cpc_t *cpc, uint32_t frames, uint64_t limit, mcp_watch_t *
   if (watch != NULL) {
     watch->locate = locate;
     watch->peek = peek;
+    watch->peek_location = peek_location;
     watch->machine = cpc;
     mcp_watch_set_up(watch);
   }
@@ -250,10 +264,9 @@ const char *mcp_cpc_check(const cpc_t *standing, const cpc_t *written) {
   if (written->gate_array.pen > 16) {
     return "gate_array.pen selects one of the 17 inks; write 0 to 16";
   }
-  /* ay38910_access: `psg->registers[psg->selected]`, as held() above reads it
-     too. */
-  if (written->psg.selected > 15) {
-    return "psg.selected selects one of the 16 registers; write 0 to 15";
+  problem = mcp_ay38910_check(&written->psg);
+  if (problem != NULL) {
+    return problem;
   }
   problem = mcp_monitor_check(&standing->monitor, &written->monitor);
   if (problem != NULL) {

@@ -5,6 +5,7 @@ The server is under the MIT licence in LICENSE. The firmware in roms/ is not: it
 - cpc464.rom, cpc664.rom and cpc6128.rom: each a CPC's operating system followed by its BASIC.
 - amsdos.rom: the CPC's disc operating system, which carries no copyright message of its own. Neither post quoted below names it: it is carried under Amstrad's permission, which Lawson gave for "all the CPC stuff", and Locomotive's permission is for the CPC BASIC alone.
 - spectrum48.rom: the ZX Spectrum 48K's ROM.
+- spectrumplus2-0.rom and spectrumplus2-1.rom: the ZX Spectrum +2's two ROMs, its 128 editor and its 48K BASIC, whose copyright messages name Amstrad.
 
 Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright.
 

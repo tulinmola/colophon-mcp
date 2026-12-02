@@ -26,8 +26,10 @@ pub struct Instruction {
     pub length: usize,
     pub text: String,
     // Where a jump, a call or a restart that names where it goes would go,
-    // whether its condition is met or not.
-    pub target: Option<u16>,
+    // whether its condition is met or not: a relative jump's counted as the
+    // instruction's own address is, and none for one that leaves memory that
+    // does not wrap.
+    pub target: Option<u32>,
 }
 
 struct Cuts {
@@ -57,20 +59,32 @@ fn word(value: u16) -> String {
     format!("&{value:04X}")
 }
 
+fn place(value: u32) -> String {
+    format!("&{value:04X}")
+}
+
 struct Decoding<'a> {
-    read: &'a dyn Fn(u16) -> u8,
-    address: u16,
+    read: &'a dyn Fn(u32) -> u8,
+    address: u32,
+    size: u32,
+    wraps: bool,
     length: usize,
     index: Option<&'static str>,
     displacement: Option<i8>,
-    target: Option<u16>,
+    target: Option<u32>,
 }
 
 impl Decoding<'_> {
     fn next(&mut self) -> u8 {
-        let value = (self.read)(self.address.wrapping_add(self.length as u16));
+        let value = (self.read)(self.after(0));
         self.length += 1;
         value
+    }
+
+    // The address a step past the bytes read so far, wrapping at size.
+    fn after(&self, step: i64) -> u32 {
+        let reached = i64::from(self.address) + self.length as i64 + step;
+        u32::try_from(reached.rem_euclid(i64::from(self.size))).expect("an address below size")
     }
 
     fn word(&mut self) -> u16 {
@@ -94,18 +108,26 @@ impl Decoding<'_> {
     }
 
     // The target is counted from the end of the instruction, where the
-    // processor's PC then stands.
+    // processor's PC then stands. One outside memory that does not wrap is
+    // reached through whatever the paging lays beside it, and is given as
+    // its distance from the instruction's start, after $, which stands for
+    // that start.
     fn relative(&mut self) -> String {
-        let step = i16::from(self.next().cast_signed());
-        let end = self.address.wrapping_add(self.length as u16);
-        let target = end.wrapping_add_signed(step);
+        let step = i64::from(self.next().cast_signed());
+        let reached = i64::from(self.address) + self.length as i64 + step;
+        if !self.wraps && !(0..i64::from(self.size)).contains(&reached) {
+            let distance = reached - i64::from(self.address);
+            let sign = if distance < 0 { '-' } else { '+' };
+            return format!("${sign}&{:02X}", distance.unsigned_abs());
+        }
+        let target = self.after(step);
         self.target = Some(target);
-        word(target)
+        place(target)
     }
 
     fn absolute(&mut self) -> String {
         let target = self.word();
-        self.target = Some(target);
+        self.target = Some(target.into());
         word(target)
     }
 
@@ -225,7 +247,7 @@ impl Decoding<'_> {
             5 => format!("CALL {}", self.absolute()),
             6 => format!("{}{}", ALU[usize::from(y)], byte(self.next())),
             _ => {
-                self.target = Some(u16::from(y * 8));
+                self.target = Some(u32::from(y * 8));
                 format!("RST {}", byte(y * 8))
             }
         }
@@ -291,9 +313,25 @@ impl Decoding<'_> {
 // instruction it modifies has run (the emulator's z80.h). None if the chain
 // runs to `most` bytes without ending.
 pub fn instruction(read: &dyn Fn(u16) -> u8, address: u16, most: usize) -> Option<Instruction> {
+    let read = |address: u32| read(address as u16);
+    instruction_within(&read, address.into(), 0x10000, true, most)
+}
+
+// The same in memory of `size` bytes, its addresses from 0, read past the end
+// from 0 again; a relative jump's target wraps there too where the memory
+// `wraps`, as the processor's 64K does.
+pub fn instruction_within(
+    read: &dyn Fn(u32) -> u8,
+    address: u32,
+    size: u32,
+    wraps: bool,
+    most: usize,
+) -> Option<Instruction> {
     let mut decoding = Decoding {
         read,
         address,
+        size,
+        wraps,
         length: 0,
         index: None,
         displacement: None,
@@ -332,8 +370,8 @@ pub fn instruction(read: &dyn Fn(u16) -> u8, address: u16, most: usize) -> Optio
 // Two bytes as the word they hold, written as SOFT 968 writes the address
 // after a FAR CALL: "RST 3 ;Far CALL / DEFW CMD_FAR_ADDRESS" (10.7,
 // https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual).
-pub fn word_of_data(read: &dyn Fn(u16) -> u8, address: u16) -> Instruction {
-    let value = u16::from_le_bytes([read(address), read(address.wrapping_add(1))]);
+pub fn word_of_data(read: &dyn Fn(u32) -> u8, address: u32, size: u32) -> Instruction {
+    let value = u16::from_le_bytes([read(address), read((address + 1) % size)]);
     Instruction {
         length: 2,
         text: format!("DEFW {}", word(value)),
@@ -344,7 +382,9 @@ pub fn word_of_data(read: &dyn Fn(u16) -> u8, address: u16) -> Instruction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emulator::{SPECTRUM_RAM_48K, SPECTRUM_ROM_SIZE};
+    use crate::emulator::{
+        SPECTRUM_48K_ROM_SIZE, SPECTRUM_RAM_48K, spectrum_model_SPECTRUM_48K as SPECTRUM_48K,
+    };
     use crate::machine::Spectrum;
 
     const PREFIXES: [u8; 4] = [0xCB, 0xDD, 0xED, 0xFD];
@@ -399,9 +439,9 @@ mod tests {
     // reaches it.
     #[test]
     fn an_instruction_is_as_long_as_what_step_runs_and_jumps_where_it_says() {
-        let rom = Box::new([0xF3; SPECTRUM_ROM_SIZE as usize]);
+        let rom = Box::new([0xF3; SPECTRUM_48K_ROM_SIZE as usize]);
         let ram = vec![0; SPECTRUM_RAM_48K as usize].into_boxed_slice();
-        let mut spectrum = Spectrum::new(ram, rom);
+        let mut spectrum = Spectrum::new(SPECTRUM_48K, ram, rom);
         let (mut stepped, mut jumped) = (0, 0);
         for form in forms() {
             let bytes: Vec<u8> = form
@@ -416,7 +456,7 @@ mod tests {
             let listed = instruction(&read, 0x8000, 4096).expect("an instruction");
             let (mnemonic, operands) = listed.text.split_once(' ').unwrap_or((&listed.text, ""));
             let target = operands.rsplit('&').next().unwrap_or_default();
-            let target = u16::from_str_radix(target, 16).ok();
+            let target = u32::from_str_radix(target, 16).ok();
             let target = target.filter(|_| JUMPS.contains(&mnemonic));
             assert_eq!(listed.target, target, "{form:02X?}: {}", listed.text);
             if UNLISTED_TARGETS.contains(&mnemonic) || operands.starts_with('(') && mnemonic == "JP"
@@ -431,6 +471,7 @@ mod tests {
             assert!(step.settled, "{form:02X?}");
             let next = 0x8000 + listed.length as u16;
             let expected = if let Some(target) = target {
+                let target = u16::try_from(target).expect("a processor's address");
                 jumped += 1;
                 match operands.split_once(',') {
                     Some((condition, _)) if !MET.contains(&condition) => next,
@@ -483,6 +524,32 @@ mod tests {
     fn a_chain_that_does_not_end_is_no_instruction() {
         let read = |_| 0xFD;
         assert!(instruction(&read, 0, 64).is_none());
+    }
+
+    // In memory of its own, a relative jump counts on past &FFFF, and one
+    // that leaves the memory, which does not wrap, is given by its distance.
+    #[test]
+    fn a_relative_target_within_memory_counts_past_ffff_and_none_leaves_it() {
+        let mut memory = vec![0; 0x20000];
+        memory[0x1C000..0x1C002].copy_from_slice(&[0x18, 0x10]);
+        memory[0..2].copy_from_slice(&[0x10, 0xFC]);
+        memory[0x3FF0..0x3FF2].copy_from_slice(&[0x18, 0x20]);
+        let read = |address: u32| memory[address as usize];
+        let listed = |address: u32, size: u32| {
+            let instruction =
+                instruction_within(&read, address, size, false, 4096).expect("an instruction");
+            (instruction.text, instruction.target)
+        };
+        assert_eq!(
+            listed(0x1C000, 0x20000),
+            ("JR &1C012".to_owned(), Some(0x1C012))
+        );
+        assert_eq!(listed(0, 0x4000), ("DJNZ $-&02".to_owned(), None));
+        assert_eq!(listed(0x3FF0, 0x4000), ("JR $+&22".to_owned(), None));
+        assert_eq!(
+            listed(0x3FF0, 0x20000),
+            ("JR &4012".to_owned(), Some(0x4012))
+        );
     }
 
     // A relative jump counts from the instruction's end, and wraps with the

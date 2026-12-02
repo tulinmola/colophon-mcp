@@ -7,22 +7,79 @@
 #include "mcp.h"
 #include "watch.h"
 
-/* The location an address reaches: the ROM below SPECTRUM_RAM_BASE, which a
-   write reaches and leaves as it was, and the RAM above, numbered as though
-   48K were fitted. */
+uint32_t mcp_spectrum_locate(const spectrum_t *spectrum, uint16_t address) {
+  uint8_t bank_register = spectrum->bank_register;
+  if (address < SPECTRUM_RAM_BASE) {
+    uint32_t rom = (bank_register & SPECTRUM_BANK_ROM) ? MCP_ROM_BYTES : 0;
+    return MCP_FIRST_ROM_LOCATION + rom + address;
+  }
+  if (spectrum->model == SPECTRUM_48K) {
+    return (uint32_t)address - SPECTRUM_RAM_BASE;
+  }
+  static const uint8_t fixed_bank[] = {0, 5, 2};
+  unsigned window = address / SPECTRUM_BANK_SIZE;
+  unsigned bank = window == 3 ? bank_register & SPECTRUM_BANK_PAGE : fixed_bank[window];
+  return bank * SPECTRUM_BANK_SIZE + address % SPECTRUM_BANK_SIZE;
+}
+
 static uint32_t locate(const void *machine, uint16_t address, bool writing) {
-  (void)machine;
   (void)writing;
-  uint32_t location = address;
-  return location < SPECTRUM_RAM_BASE ? MCP_FIRST_ROM_LOCATION + location
-                                      : location - SPECTRUM_RAM_BASE;
+  return mcp_spectrum_locate(machine, address);
+}
+
+uint32_t mcp_spectrum_locations(const spectrum_t *spectrum) {
+  return MCP_FIRST_ROM_LOCATION +
+         (spectrum->model == SPECTRUM_PLUS2 ? SPECTRUM_PLUS2_ROM_SIZE : SPECTRUM_48K_ROM_SIZE);
+}
+
+uint8_t mcp_spectrum_peek_location(const spectrum_t *spectrum, uint32_t location) {
+  return location < MCP_FIRST_ROM_LOCATION ? spectrum->ram[location]
+                                           : spectrum->rom[location - MCP_FIRST_ROM_LOCATION];
+}
+
+static uint8_t peek_location(const void *machine, uint32_t location) {
+  return mcp_spectrum_peek_location(machine, location);
+}
+
+static bool answers_about_48k_mode(const void *machine) { return spectrum_in_48k_mode(machine); }
+
+tzx_machine mcp_spectrum_tape_machine(const spectrum_t *spectrum) {
+  return (tzx_machine){.rules = TZX_SPECTRUM,
+                       .clock_hertz = spectrum_clock_hertz(spectrum),
+                       .in_48k_mode = answers_about_48k_mode,
+                       .asked = spectrum};
 }
 
 static uint8_t peek(const void *machine, uint16_t address) {
   return spectrum_peek(machine, address);
 }
 
-/* Ticks the machine, unless the watch stops it first. */
+/* Whether a write begun at this port reaches one of a +2's PSG registers:
+   the board decodes the chip from A15 high and A1 low, and A14
+   low makes the access a write to the selected register, which the chip
+   takes while it is selected (colophon-emulator's spectrum.c, psg_answers and
+   psg_function, and its ay38910.c, ay38910_access, at e2c7278). */
+static bool psg_written(const spectrum_t *spectrum, uint16_t port) {
+  return spectrum->model == SPECTRUM_PLUS2 && (port & 0xC002) == 0x8000 &&
+         spectrum->psg.chip_selected;
+}
+
+/* What a tick's write can change, as it stands: the byte at the address on
+   the bus, which z80.c's MEM_WRITE_T1 puts there a tick before MEM_WRITE_T2
+   writes, a write to the ROM leaving it as it was; and the PSG's selected
+   register. */
+typedef struct {
+  uint8_t memory;
+  uint8_t psg;
+} held_t;
+
+static held_t held(const spectrum_t *spectrum, uint16_t address) {
+  return (held_t){.memory = spectrum_peek(spectrum, address),
+                  .psg = spectrum->psg.registers[spectrum->psg.selected]};
+}
+
+/* Ticks the machine, unless the watch stops it first. A write to the PSG is
+   seen as it begins, where the core writes the chip. */
 static bool tick(spectrum_t *spectrum, mcp_run_t *run, mcp_watch_t *watch) {
   if (watch != NULL &&
       mcp_watch_before(watch, &spectrum->cpu, spectrum_instruction_complete(spectrum),
@@ -31,19 +88,22 @@ static bool tick(spectrum_t *spectrum, mcp_run_t *run, mcp_watch_t *watch) {
   }
   bool retraced_before = spectrum->monitor.frame_retraced;
   uint64_t before = spectrum->pins;
-  /* The byte a write in the tick replaces, at the address z80.c's
-     MEM_WRITE_T1 puts on the bus a tick before MEM_WRITE_T2 writes there; a
-     write to the ROM leaves it as it was. */
   bool comparing = watch != NULL && watch->compares;
-  uint8_t was = comparing ? spectrum_peek(spectrum, z80_address(before)) : 0;
+  held_t was = comparing ? held(spectrum, z80_address(before)) : (held_t){0};
   uint64_t pins = spectrum_tick(spectrum);
   run->ticks++;
   if (spectrum->monitor.frame_retraced && !retraced_before) {
     run->frames++;
   }
   if (watch != NULL && mcp_watch_sees(watch, before, pins)) {
+    held_t is = comparing ? held(spectrum, z80_address(before)) : was;
     mcp_watch_after(watch, &spectrum->cpu, &spectrum->monitor, before, pins, run->ticks,
-                    comparing && spectrum_peek(spectrum, z80_address(before)) != was);
+                    is.memory != was.memory);
+    if (mcp_request_began(before, pins, Z80_IORQ | Z80_WR) &&
+        psg_written(spectrum, z80_address(pins))) {
+      mcp_watch_register(watch, &spectrum->monitor, run->ticks, MCP_PSG, spectrum->psg.selected,
+                         z80_data(pins), is.psg != was.psg);
+    }
   }
   return true;
 }
@@ -68,6 +128,7 @@ mcp_run_t mcp_spectrum_run(spectrum_t *spectrum, uint32_t frames, uint64_t limit
   if (watch != NULL) {
     watch->locate = locate;
     watch->peek = peek;
+    watch->peek_location = peek_location;
     watch->machine = spectrum;
     mcp_watch_set_up(watch);
   }
@@ -96,8 +157,10 @@ mcp_run_t mcp_spectrum_step(spectrum_t *spectrum, uint32_t instructions) {
   return run;
 }
 
-/* spectrum.c's write_memory lands a byte in the RAM, ram_size bytes from
-   SPECTRUM_RAM_BASE, and nowhere else (colophon-emulator at 3a0e8ad). */
+/* spectrum.c's write_memory lands a byte in the RAM where ram_offset puts it,
+   below ram_size, and nowhere else: a 48K's ram_size bytes from
+   SPECTRUM_RAM_BASE, and a +2's at every address from there, whatever it
+   pages (colophon-emulator at e2c7278). */
 static bool reads_back(const spectrum_t *spectrum, uint16_t address) {
   return address >= SPECTRUM_RAM_BASE &&
          (uint32_t)(address - SPECTRUM_RAM_BASE) < spectrum->ram_size;
@@ -121,7 +184,19 @@ const char *mcp_spectrum_call(spectrum_t *spectrum, uint16_t address) {
   return NULL;
 }
 
-/* As for a CPC's, at the same commit of the emulator. */
+/* Whether two ULAs run the same frame. Field by field: the struct has room
+   between its fields that a copy need not keep. */
+static bool same_frame(const ula_frame *a, const ula_frame *b) {
+  return a->ticks_per_line == b->ticks_per_line && a->lines_per_frame == b->lines_per_frame &&
+         a->ticks_per_frame == b->ticks_per_frame && a->blanking_ticks == b->blanking_ticks &&
+         a->line_sync_from == b->line_sync_from && a->line_sync_ticks == b->line_sync_ticks &&
+         a->left_border_ticks == b->left_border_ticks &&
+         a->first_display_line == b->first_display_line &&
+         a->first_contended_tick == b->first_contended_tick &&
+         a->interrupt_ticks == b->interrupt_ticks;
+}
+
+/* As for a CPC's, at colophon-emulator's e2c7278. */
 const char *mcp_spectrum_check(const spectrum_t *standing, const spectrum_t *written) {
   const char *problem = mcp_z80_check(&written->cpu);
   if (problem != NULL) {
@@ -131,6 +206,34 @@ const char *mcp_spectrum_check(const spectrum_t *standing, const spectrum_t *wri
      reached as far as ram_size says. */
   if (written->ram_size != standing->ram_size) {
     return "ram_size is the size of the machine's RAM and cannot change; write it as it reads";
+  }
+  /* spectrum_clock_hertz: `models[spectrum->model].clock_hertz`; and only a
+     +2 answers its bank register's port (bank_register_answers), whose ROM
+     bit rom_offset follows past the 16K ROM a 48K was handed. */
+  if (written->model != standing->model) {
+    return "model is the model the machine was built as and cannot change; write it as it reads, "
+           "or open the other model with machine_open";
+  }
+  /* rom_offset: `(spectrum->bank_register & SPECTRUM_BANK_ROM) ? address +
+     0x4000u : address`, whatever the model, past the end of a 48K's ROM; and
+     spectrum_tick latches the register from the bus while
+     latching_bank_register is set, whatever the model. */
+  if (written->model == SPECTRUM_48K && written->bank_register != 0) {
+    return "bank_register is a +2's, and a 48K has none: write 0";
+  }
+  if (written->model == SPECTRUM_48K && written->latching_bank_register) {
+    return "latching_bank_register is a +2's, and a 48K has no bank register to latch: write "
+           "false";
+  }
+  /* Not a bound but for two of its fields, which ula_seek divides by: a frame
+     is the ULA's type's, "fixed for the life of the chip" (ula.h). */
+  if (!same_frame(&written->ula.frame, &standing->ula.frame)) {
+    return "ula.frame is the frame of the ULA the machine was built with and cannot change; write "
+           "it as it reads";
+  }
+  problem = mcp_ay38910_check(&written->psg);
+  if (problem != NULL) {
+    return problem;
   }
   /* The processor is handed the bus as the last tick left it, with only its
      INT recomputed, and z80.c holds a machine cycle for as long as WAIT is

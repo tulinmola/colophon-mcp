@@ -1,5 +1,5 @@
 /*
- * check.c — the bounds the core trusts in the parts both machines share.
+ * check.c — the bounds the core trusts in the parts machines share.
  */
 #include <stddef.h>
 
@@ -27,6 +27,15 @@ const char *mcp_monitor_check(const monitor_t *standing, const monitor_t *writte
   if (written->width != standing->width || written->height != standing->height) {
     return "monitor.width and monitor.height are the size of the monitor's framebuffer and cannot "
            "change; write them as they read";
+  }
+  return NULL;
+}
+
+/* ay38910_access: `psg->registers[psg->selected]`, as each machine's held()
+   reads it too. */
+const char *mcp_ay38910_check(const ay38910_t *written) {
+  if (written->selected > 15) {
+    return "psg.selected selects one of the 16 registers; write 0 to 15";
   }
   return NULL;
 }

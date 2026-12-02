@@ -59,11 +59,11 @@ jobs:
     outputs:
       name: ${{ steps.build.outputs.name }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: colophon-mcp
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: tulinmola/colophon-emulator
           ref: ${{ needs.emulator.outputs.commit }}
@@ -129,7 +129,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
@@ -137,7 +137,7 @@ jobs:
           path: archives
           merge-multiple: true
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -182,9 +182,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -219,7 +219,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"

@@ -12,27 +12,29 @@ use sha2::{Digest, Sha256};
 
 use crate::disassembly;
 use crate::emulator::{
-    CPC_FRAMEBUFFER_WIDTH, CPC_TICKS_PER_STANDARD_FRAME, SPECTRUM_FRAMEBUFFER_WIDTH,
-    SPECTRUM_RAM_48K, SPECTRUM_ROM_SIZE, SPECTRUM_SNAPSHOT_SIZE, SPECTRUM_TICKS_PER_FRAME,
-    keyboard_t, z80_t,
+    CPC_FRAMEBUFFER_WIDTH, CPC_TICKS_PER_STANDARD_FRAME, SPECTRUM_RAM_48K, SPECTRUM_RAM_128K,
+    keyboard_t, spectrum_model, spectrum_model_SPECTRUM_48K as SPECTRUM_48K,
+    spectrum_model_SPECTRUM_PLUS2 as SPECTRUM_PLUS2, z80_t,
 };
 use crate::fields::{self, Fields, Segment};
 use crate::firmware::{self, Version};
 use crate::keys::{self, Key, Keystroke};
 use crate::machine::{
-    Buffers, COUNT, CRTC, CRTC_TYPES, Capture, Condition, Cpc, CpcState, KINDS, MOST_MEDIUM_BYTES,
-    Match, PSG, Place, Run, SPECTRUM_LOCATIONS, Span, Spectrum, SpectrumState, Start, Watch,
-    gate_array_rgb, ula_rgb,
+    Buffers, COUNT, CRTC, CRTC_TYPES, Capture, Condition, Cpc, CpcState, FIRST_ROM_LOCATION, KINDS,
+    MOST_MEDIUM_BYTES, Match, PSG, Place, ROM_BYTES, Run, Span, Spectrum, SpectrumState, Start,
+    Watch, gate_array_rgb, spectrum_frame_ticks, spectrum_raster, ula_rgb,
 };
 use crate::picture::Picture;
 use crate::screen::{self, Asked, Screen};
 
 // Named and wired as the emulator's command line names and wires them, in
 // its order: its machines table, and the sockets run_cpc fills, in cli/main.c
-// at https://github.com/tulinmola/colophon-emulator/blob/0acb96206163686b735a6e17fc6adbcf4cf9a13e/cli/main.c#L107-L136
-// and #L847-L855. The command line takes the first bytes of a file longer
-// than the firmware it reads; here the file must be the firmware's size, as
-// a file of another size is not the firmware it is named for.
+// at https://github.com/tulinmola/colophon-emulator/blob/e2c7278c3ecee3f59b8e43011a8a6e4b02b6fb7c/cli/main.c#L130-L180
+// and #L1283-L1288; a Spectrum's ROM files, each a 16K ROM, are read one after
+// another into its ROM, as its chip holds them. The command line takes the
+// first bytes of a file longer than the firmware it reads; here the file must
+// be the firmware's size, as a file of another size is not the firmware it is
+// named for.
 pub struct Machine {
     pub name: &'static str,
     board: Board,
@@ -48,7 +50,8 @@ enum Board {
         disc_interface: bool,
     },
     Spectrum {
-        firmware: &'static str,
+        model: spectrum_model,
+        firmware: &'static [&'static str],
         ram_size: usize,
     },
 }
@@ -84,11 +87,40 @@ pub const MACHINES: &[Machine] = &[
     Machine {
         name: "spectrum48",
         board: Board::Spectrum {
-            firmware: "spectrum48.rom",
+            model: SPECTRUM_48K,
+            firmware: &["spectrum48.rom"],
             ram_size: SPECTRUM_RAM_48K as usize,
         },
     },
+    Machine {
+        name: "spectrumplus2",
+        board: Board::Spectrum {
+            model: SPECTRUM_PLUS2,
+            firmware: &["spectrumplus2-0.rom", "spectrumplus2-1.rom"],
+            ram_size: SPECTRUM_RAM_128K as usize,
+        },
+    },
 ];
+
+// A memory of a machine's: its RAM, or one of its ROMs, its bytes numbered
+// from 0 and standing among the locations from `first`, as mcp.h numbers
+// them.
+#[derive(Clone, Copy)]
+pub struct Memory {
+    pub name: &'static str,
+    pub first: u32,
+    pub size: u32,
+}
+
+impl Memory {
+    // A location in the memory as answers write it: the memory's name, then
+    // the offset after &, as an address is written.
+    pub fn at(&self, offset: u32) -> String {
+        format!("{} &{offset:04X}", self.name)
+    }
+}
+
+const UNSCREENED: &str = "screen draws a CPC's memory only; use monitor for a Spectrum's picture";
 
 // The 6845 a CPC is built with where machine_open is given none: type 0, the
 // first CPCs' type. The firmware programs the frame sync's width in R3, which
@@ -106,11 +138,13 @@ pub const MACHINES: &[Machine] = &[
 pub const DEFAULT_CRTC_TYPE: u8 = 0;
 
 const AMSDOS: &str = "amsdos.rom";
-const CPC_ROM_SIZE: usize = 0x4000;
+// Every ROM a file holds here is 16K: a CPC's lower ROM and its upper ROMs,
+// a 48K's, and each of a +2's two.
+const ROM_SIZE: usize = 0x4000;
 
 // The window the emulator's command line crops a machine's screenshots to,
-// and whether it draws each line twice: CPC_CROP_* and SPECTRUM_CROP_* in its
-// cli/main.c, and double_lines in its machines table.
+// and whether it draws each line twice: CPC_CROP_* and SPECTRUM_*_CROP_* in
+// its cli/main.c, and double_lines in its machines table.
 struct Window {
     left: usize,
     top: usize,
@@ -127,9 +161,17 @@ const CPC_WINDOW: Window = Window {
     doubled: true,
 };
 
-const SPECTRUM_WINDOW: Window = Window {
-    left: 96,
-    top: 20,
+const SPECTRUM_48K_WINDOW: Window = Window {
+    left: 72,
+    top: 24,
+    width: 352,
+    height: 264,
+    doubled: false,
+};
+
+const SPECTRUM_PLUS2_WINDOW: Window = Window {
+    left: 82,
+    top: 23,
     width: 352,
     height: 264,
     doubled: false,
@@ -345,13 +387,14 @@ enum Memories {
     Cpc {
         crtc_type: u8,
         ram: Box<[u8]>,
-        lower_rom: Box<[u8; CPC_ROM_SIZE]>,
-        basic: Box<[u8; CPC_ROM_SIZE]>,
-        amsdos: Option<Box<[u8; CPC_ROM_SIZE]>>,
+        lower_rom: Box<[u8; ROM_SIZE]>,
+        basic: Box<[u8; ROM_SIZE]>,
+        amsdos: Option<Box<[u8; ROM_SIZE]>>,
     },
     Spectrum {
+        model: spectrum_model,
         ram: Box<[u8]>,
-        rom: Box<[u8; SPECTRUM_ROM_SIZE as usize]>,
+        rom: Box<[u8]>,
     },
 }
 
@@ -373,7 +416,7 @@ pub struct Entry {
     pub tick: u64,
     /// The tool called.
     pub tool: String,
-    /// The tool's arguments but the handle: addresses, ports, masks and conditions' `value` and `value_to` in hexadecimal after &, registers as numbers, `when`'s bytes as capital pairs, `set`'s and `call`'s values as given, paths absolute, and a CPC's `crtc_type` whether given or not.
+    /// The tool's arguments but the handle: addresses, ports, masks and conditions' `value` and `value_to` in hexadecimal after &, locations as a memory's name and an offset after &, registers as numbers, `when`'s bytes as capital pairs, `set`'s and `call`'s values as given, paths absolute, and a CPC's `crtc_type` whether given or not.
     #[schemars(schema_with = "crate::server::values_schema")]
     pub arguments: Value,
     /// The snapshot, disc or tape the request read, with the SHA-256 of what it held.
@@ -546,6 +589,13 @@ fn read(
     Ok(contents)
 }
 
+// A file's extension in lower case, by which the command line reads a
+// snapshot's format, GAME.Z80 as game.z80.
+fn extension(path: &Path) -> Option<String> {
+    path.extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+}
+
 fn rom<const SIZE: usize>(bytes: &[u8]) -> Box<[u8; SIZE]> {
     bytes
         .to_vec()
@@ -569,13 +619,13 @@ impl Machine {
                 disc_interface,
                 ..
             } => {
-                let firmware = read(roms, firmware, 2 * CPC_ROM_SIZE, &mut files)?;
+                let firmware = read(roms, firmware, 2 * ROM_SIZE, &mut files)?;
                 let amsdos = if disc_interface {
-                    Some(rom(&read(roms, AMSDOS, CPC_ROM_SIZE, &mut files)?))
+                    Some(rom(&read(roms, AMSDOS, ROM_SIZE, &mut files)?))
                 } else {
                     None
                 };
-                let (lower_rom, basic) = firmware.split_at(CPC_ROM_SIZE);
+                let (lower_rom, basic) = firmware.split_at(ROM_SIZE);
                 Memories::Cpc {
                     crtc_type: crtc_type.unwrap_or(DEFAULT_CRTC_TYPE),
                     ram: vec![0; ram_size].into_boxed_slice(),
@@ -584,15 +634,21 @@ impl Machine {
                     amsdos,
                 }
             }
-            Board::Spectrum { firmware, ram_size } => Memories::Spectrum {
-                ram: vec![0; ram_size].into_boxed_slice(),
-                rom: rom(&read(
-                    roms,
-                    firmware,
-                    SPECTRUM_ROM_SIZE as usize,
-                    &mut files,
-                )?),
-            },
+            Board::Spectrum {
+                model,
+                firmware,
+                ram_size,
+            } => {
+                let mut rom = Vec::new();
+                for file in firmware {
+                    rom.extend(read(roms, file, ROM_SIZE, &mut files)?);
+                }
+                Memories::Spectrum {
+                    model,
+                    ram: vec![0; ram_size].into_boxed_slice(),
+                    rom: rom.into_boxed_slice(),
+                }
+            }
         };
         let snapshot = match snapshot {
             None => None,
@@ -609,17 +665,13 @@ impl Machine {
         })
     }
 
-    // A file that is no snapshot of this machine's is refused by its size
-    // before it is read. A Spectrum's is one length; a CPC's of version 3 may
-    // carry chunks of its writer's own after its memory, as many as it kept
-    // ("Snapshot (.SNA) file format", cpctech), so its bound stands far past
-    // them.
+    // A file far larger than any snapshot of these machines is refused before
+    // it is read. A CPC's of version 3 may carry chunks of its writer's own
+    // after its memory, as many as it kept ("Snapshot (.SNA) file format",
+    // cpctech), and a .szx is made of blocks, which its reader skips where it
+    // does not know them, so the bound stands far past them.
     fn snapshot(&self, path: &Path) -> Result<Vec<u8>, String> {
-        let largest = match self.board {
-            Board::Cpc { .. } => 8 * 1024 * 1024,
-            Board::Spectrum { .. } => u64::from(SPECTRUM_SNAPSHOT_SIZE),
-        };
-        read_whole(path, largest, "a snapshot", self.snapshots())
+        read_whole(path, 8 * 1024 * 1024, "a snapshot", self.snapshots())
     }
 
     // A disc image, of either layout, describes at most 102 cylinders of two
@@ -663,7 +715,7 @@ impl Machine {
     pub fn typing(&self) -> (u64, u64) {
         match self.board {
             Board::Cpc { .. } => keys::cpc_typing(),
-            Board::Spectrum { .. } => keys::spectrum_typing(),
+            Board::Spectrum { .. } => keys::spectrum_typing(self.standard_frame()),
         }
     }
 
@@ -692,9 +744,113 @@ impl Machine {
         }
     }
 
-    // Whether a CPC's RAM holds a byte at this address in it.
-    pub fn holds_ram(&self, ram: u32) -> bool {
-        matches!(self.board, Board::Cpc { ram_size, .. } if (ram as usize) < ram_size)
+    // The machine's memories, its RAM first, each ROM named as the machine's
+    // own documentation names it: "The firmware resides in the lower ROM. The
+    // BASIC resides in the upper ROM", which "Expansion ROMs" replace by
+    // their "ROM select address" (SOFT 968, 2.1 and 2.2,
+    // https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual), so a
+    // CPC's upper ROMs go by that number; and "D4 determines whether ROM 0
+    // (the editor ROM) or ROM 1 (the BASIC ROM) is paged into 0000h to 3FFFh"
+    // (the +2 manual, p. 147,
+    // https://archive.org/details/sinclair-zx-spectrum-plus-2-manual).
+    pub fn memories(&self) -> Vec<Memory> {
+        let ram = |size: usize| Memory {
+            name: "ram",
+            first: 0,
+            size: u32::try_from(size).expect("a RAM of 128K at most"),
+        };
+        let rom = |name, number: u32| Memory {
+            name,
+            first: FIRST_ROM_LOCATION + number * ROM_BYTES,
+            size: ROM_BYTES,
+        };
+        match self.board {
+            Board::Cpc {
+                ram_size,
+                disc_interface,
+                ..
+            } => {
+                let mut memories = vec![ram(ram_size), rom("lower rom", 0), rom("upper rom 0", 1)];
+                if disc_interface {
+                    memories.push(rom("upper rom 7", 8));
+                }
+                memories
+            }
+            Board::Spectrum {
+                model, ram_size, ..
+            } if model == SPECTRUM_PLUS2 => {
+                vec![ram(ram_size), rom("rom 0", 0), rom("rom 1", 1)]
+            }
+            Board::Spectrum { ram_size, .. } => vec![ram(ram_size), rom("rom", 0)],
+        }
+    }
+
+    // Whether another machine lays its memories out as this one does, so
+    // that a location names the same byte in both: every CPC's RAM from its
+    // configuration 0's &0000, and each Spectrum's as its model holds it, a
+    // 48K's from &4000 and a +2's bank by bank.
+    pub fn lays_out_like(&self, other: &Machine) -> bool {
+        match (&self.board, &other.board) {
+            (Board::Cpc { .. }, Board::Cpc { .. }) => true,
+            (Board::Spectrum { model, .. }, Board::Spectrum { model: theirs, .. }) => {
+                model == theirs
+            }
+            _ => false,
+        }
+    }
+
+    // Whether screen draws the machine's memory, and what does if it does
+    // not.
+    pub fn takes_screens(&self) -> Result<(), String> {
+        match self.board {
+            Board::Cpc { .. } => Ok(()),
+            Board::Spectrum { .. } => Err(UNSCREENED.to_owned()),
+        }
+    }
+
+    // Whether a write can reach a memory: a CPC's writes fall through its
+    // enabled ROMs to the RAM beneath ("The Gate Array", Grim, as cpc_remap
+    // cites it), where a Spectrum's reach its ROM and leave it as it was.
+    pub fn writes_reach(&self, memory: Memory) -> bool {
+        memory.first < FIRST_ROM_LOCATION || matches!(self.board, Board::Spectrum { .. })
+    }
+
+    // The memory of the machine's that has the name, ASCII case ignored.
+    pub fn memory_named(&self, name: &str) -> Option<Memory> {
+        self.memories()
+            .into_iter()
+            .find(|memory| memory.name.eq_ignore_ascii_case(name))
+    }
+
+    // The memory that holds a location, and the location's offset in it.
+    pub fn memory_of(&self, location: u32) -> Option<(Memory, u32)> {
+        self.memories().into_iter().find_map(|memory| {
+            location
+                .checked_sub(memory.first)
+                .filter(|offset| *offset < memory.size)
+                .map(|offset| (memory, offset))
+        })
+    }
+
+    // Whether every address from first to last reaches one byte only, for
+    // good, as the processor writes or reads it. A 48K pages nothing. A +2
+    // holds bank 5 at &4000 and bank 2 at &8000 whatever its bank register
+    // says (colophon-emulator's spectrum.c, ram_offset, at e2c7278). A CPC's
+    // enabled ROMs answer reads at &0000 and &C000 only, and writes fall
+    // through to the RAM (cpc_remap), which a 64K machine pages in
+    // configuration 0 only, the PAL that pages it being a 6128's (io_write's
+    // pal_fitted, and mcp_cpc_check); a 6128's configuration 2 pages its
+    // second 64K into all four quarters (cpc_remap's banking).
+    pub fn reaches_one_byte(&self, first: u16, last: u16, writing: bool) -> bool {
+        let middle = 0x4000 <= first && last <= 0xBFFF;
+        match self.board {
+            Board::Spectrum { model, .. } if model == SPECTRUM_PLUS2 => middle,
+            Board::Spectrum { .. } => true,
+            Board::Cpc {
+                ram_size: 0x10000, ..
+            } => writing || middle,
+            Board::Cpc { .. } => false,
+        }
     }
 
     // Whether the machine takes a disc, and what does if it does not.
@@ -744,11 +900,14 @@ impl Machine {
     // https://worldofspectrum.org/faq/reference/48kreference.htm).
     pub fn watchable(&self, conditions: &[Condition]) -> Result<(), String> {
         match self.board {
-            Board::Spectrum { .. } if conditions.iter().any(|condition| condition.kind == PSG) => {
+            Board::Spectrum { model, .. }
+                if model == SPECTRUM_48K
+                    && conditions.iter().any(|condition| condition.kind == PSG) =>
+            {
                 Err(format!(
                     "a {} has no PSG for psg to watch; its speaker is bit 4 of its ULA's port, \
-                     which {{\"out\": \"&FE\", \"mask\": \"&01\"}} watches; a cpc464, a cpc664 or \
-                     a cpc6128 has a PSG",
+                     which {{\"out\": \"&FE\", \"mask\": \"&01\"}} watches; a cpc464, a cpc664, \
+                     a cpc6128 or a spectrumplus2 has a PSG",
                     self.name
                 ))
             }
@@ -768,7 +927,7 @@ impl Machine {
     pub fn standard_frame(&self) -> u64 {
         match self.board {
             Board::Cpc { .. } => u64::from(CPC_TICKS_PER_STANDARD_FRAME),
-            Board::Spectrum { .. } => u64::from(SPECTRUM_TICKS_PER_FRAME),
+            Board::Spectrum { model, .. } => spectrum_frame_ticks(model),
         }
     }
 
@@ -827,6 +986,22 @@ impl Machine {
         })
     }
 
+    // Whether a snapshot of the machine may be written at the path: a
+    // Spectrum's is an SNA, which machine_open would read back as another
+    // format from a .z80 or a .szx, as the emulator's command line refuses
+    // ("--save writes an SNA, and %s would read %s back as another format",
+    // cli/main.c at e2c7278). A CPC reads any snapshot as an SNA.
+    pub fn takes_snapshot_path(&self, path: &Path) -> Result<(), String> {
+        match (&self.board, extension(path).as_deref()) {
+            (Board::Spectrum { .. }, Some(format @ ("z80" | "szx"))) => Err(format!(
+                "snapshot_save writes a .sna, and machine_open would read {} back as a .{format}; \
+                 give a path ending .sna",
+                path.display()
+            )),
+            _ => Ok(()),
+        }
+    }
+
     // What machine_open would take, said when a snapshot is refused.
     fn snapshots(&self) -> &'static str {
         match self.board {
@@ -835,7 +1010,14 @@ impl Machine {
                  header, holds no more RAM than the machine has: 128K on a cpc6128, 64K on a \
                  cpc664 or a cpc464, which have no PAL and take only RAM configuration 0"
             }
-            Board::Spectrum { .. } => "a spectrum48 opens a 48K .sna snapshot of 49179 bytes",
+            Board::Spectrum { model, .. } if model == SPECTRUM_PLUS2 => {
+                "a spectrumplus2 opens a 128K .sna snapshot of 131103 or 147487 bytes, a .z80 or a \
+                 .szx, told apart by the file name's extension"
+            }
+            Board::Spectrum { .. } => {
+                "a spectrum48 opens a 48K .sna snapshot of 49179 bytes, a .z80 or a .szx, told \
+                 apart by the file name's extension"
+            }
         }
     }
 }
@@ -873,12 +1055,18 @@ impl Parts {
                 }
                 Hardware::Cpc(cpc)
             }
-            Memories::Spectrum { ram, rom } => Hardware::Spectrum(Spectrum::new(ram, rom)),
+            Memories::Spectrum { model, ram, rom } => {
+                Hardware::Spectrum(Spectrum::new(model, ram, rom))
+            }
         };
         if let Some((path, bytes)) = self.snapshot {
             let loaded = match &mut hardware {
                 Hardware::Cpc(cpc) => cpc.snapshot_load(&bytes),
-                Hardware::Spectrum(spectrum) => spectrum.snapshot_load(&bytes),
+                Hardware::Spectrum(spectrum) => match extension(&path).as_deref() {
+                    Some("z80") => spectrum.snapshot_load_z80(&bytes),
+                    Some("szx") => spectrum.snapshot_load_szx(&bytes),
+                    _ => spectrum.snapshot_load_sna(&bytes),
+                },
             };
             loaded.map_err(|problem| {
                 format!("{} {problem}; {}", path.display(), machine.snapshots())
@@ -925,15 +1113,13 @@ pub struct Watching<'a> {
 // or the last it gathered, its tick counted from the machine's start, and,
 // where a condition captures, the slot each was kept in, whose capture is its
 // own; every place counted, by kind, then by address or pc, then by location,
-// with how many times it matched; whether the machine pages ROMs and RAM, so
-// that an address does not say which holds a byte; and whether the processor
-// halting for good stopped it, which a run watched or not may.
+// with how many times it matched; and whether the processor halting for good
+// stopped it, which a run watched or not may.
 pub struct Watched {
     pub matches: Vec<Match>,
     pub slots: Vec<u32>,
     pub captures: Vec<Capture>,
     pub counts: Vec<(Place, u32)>,
-    pub paged: bool,
     pub matched: bool,
     pub full: bool,
     pub returned: bool,
@@ -992,7 +1178,7 @@ impl Built {
     fn locations(&self) -> u32 {
         match &self.hardware {
             Hardware::Cpc(cpc) => cpc.locations(),
-            Hardware::Spectrum(_) => SPECTRUM_LOCATIONS,
+            Hardware::Spectrum(spectrum) => spectrum.locations(),
         }
     }
 
@@ -1135,11 +1321,15 @@ impl Built {
         }
         match &self.hardware {
             Hardware::Cpc(cpc) => cpc.snapshot_save(),
-            Hardware::Spectrum(spectrum) => spectrum.snapshot_save().map_err(|problem| {
-                format!(
-                    "{problem}; a Spectrum snapshot stores the program counter in the 2 bytes \
-                     below the stack pointer, so cpu.sp must be &4002 to &FFFF"
-                )
+            Hardware::Spectrum(spectrum) => spectrum.snapshot_save_sna().map_err(|problem| {
+                if spectrum.machine().model == SPECTRUM_48K {
+                    format!(
+                        "{problem}; a 48K snapshot stores the program counter in the 2 bytes \
+                         below the stack pointer, so cpu.sp must be &4002 to &FFFF, or 0"
+                    )
+                } else {
+                    problem
+                }
             }),
         }
     }
@@ -1300,7 +1490,6 @@ impl Built {
             slots,
             captures,
             counts: counted,
-            paged: matches!(self.hardware, Hardware::Cpc(_)),
             matched: watch.matched,
             full: watch.full,
             returned: watch.returned,
@@ -1592,52 +1781,44 @@ impl Built {
             .collect()
     }
 
-    // A CPC's RAM by its own addresses, as screen's base counts them, past the
-    // banking and the ROMs; refused on a Spectrum, whose RAM the processor
-    // reaches whole, with how to `verb` it there instead.
-    fn cpc_ram(&self, verb: &str) -> Result<&[u8], String> {
+    // The bytes from a location the machine holds to the end of the memory
+    // that holds it.
+    pub fn memory_from(&self, location: u32) -> &[u8] {
         match &self.hardware {
-            Hardware::Cpc(cpc) => Ok(cpc.ram()),
-            Hardware::Spectrum(_) => Err(format!(
-                "ram names a CPC's RAM by its own addresses; a Spectrum's RAM is at &4000 to \
-                 &FFFF, so {verb} it with address"
-            )),
+            Hardware::Cpc(cpc) => cpc.memory_from(location),
+            Hardware::Spectrum(spectrum) => spectrum.memory_from(location),
         }
+        .expect("a location the machine holds")
     }
 
-    pub fn peek_ram(&self, ram: u32, length: u16) -> Result<Vec<u8>, String> {
-        let memory = self.cpc_ram("read")?;
-        Ok(memory[ram_span(memory, ram, usize::from(length))?].to_vec())
+    // The same as a state kept from the machine holds them: its RAM as it
+    // stood, and the ROMs, which nothing writes.
+    pub fn state_memory_from(&self, name: &str, location: u32) -> Result<&[u8], String> {
+        let ram = match &self.states.get(name).ok_or_else(|| gone(name))?.hardware {
+            HardwareState::Cpc(state) => state.ram(),
+            HardwareState::Spectrum(state) => state.ram(),
+        };
+        Ok(match ram.get(location as usize..) {
+            Some(bytes) if location < FIRST_ROM_LOCATION => bytes,
+            _ => self.memory_from(location),
+        })
     }
 
-    pub fn compared_ram(&self) -> Result<&[u8], String> {
+    // Writes the bytes into the RAM from a location in it, which holds them.
+    pub fn poke_location(&mut self, location: u32, bytes: &[u8]) {
+        let ram = match &mut self.hardware {
+            Hardware::Cpc(cpc) => cpc.ram_mut(),
+            Hardware::Spectrum(spectrum) => spectrum.ram_mut(),
+        };
+        ram[location as usize..][..bytes.len()].copy_from_slice(bytes);
+    }
+
+    // The location the processor reaches at an address as the machine
+    // stands.
+    pub fn locate(&self, address: u16, writing: bool) -> u32 {
         match &self.hardware {
-            Hardware::Cpc(cpc) => Ok(cpc.ram()),
-            Hardware::Spectrum(_) => Err(UNCOMPARED.to_owned()),
-        }
-    }
-
-    pub fn state_ram(&self, name: &str) -> Result<&[u8], String> {
-        match &self.states.get(name).ok_or_else(|| gone(name))?.hardware {
-            HardwareState::Cpc(state) => Ok(state.ram()),
-            HardwareState::Spectrum(_) => Err(UNCOMPARED.to_owned()),
-        }
-    }
-
-    pub fn poke_ram(&mut self, ram: u32, bytes: &[u8]) -> Result<(), String> {
-        let span = ram_span(self.cpc_ram("write")?, ram, bytes.len())?;
-        if let Hardware::Cpc(cpc) = &mut self.hardware {
-            cpc.ram_mut()[span].copy_from_slice(bytes);
-        }
-        Ok(())
-    }
-
-    // The location a CPC's processor reaches at an address as it stands. A
-    // Spectrum's memory is never paged, so its address alone says where.
-    pub fn locate(&self, address: u16, writing: bool) -> Option<u32> {
-        match &self.hardware {
-            Hardware::Cpc(cpc) => Some(cpc.locate(address, writing)),
-            Hardware::Spectrum(_) => None,
+            Hardware::Cpc(cpc) => cpc.locate(address, writing),
+            Hardware::Spectrum(spectrum) => spectrum.locate(address),
         }
     }
 
@@ -1655,9 +1836,12 @@ impl Built {
                 &cpc.machine().monitor,
             ),
             Hardware::Spectrum(spectrum) => (
-                &SPECTRUM_WINDOW,
+                match spectrum.machine().model {
+                    SPECTRUM_PLUS2 => &SPECTRUM_PLUS2_WINDOW,
+                    _ => &SPECTRUM_48K_WINDOW,
+                },
                 spectrum.framebuffer(),
-                SPECTRUM_FRAMEBUFFER_WIDTH as usize,
+                spectrum_raster(spectrum.machine().model).0 as usize,
                 SPECTRUM_SAMPLES,
                 ula_rgb as fn(u8) -> u32,
                 &spectrum.machine().monitor,
@@ -1701,9 +1885,7 @@ impl Built {
     // the machine; refused on a Spectrum.
     pub fn screen(&self, asked: &Asked) -> Result<(Screen, Picture), String> {
         let Hardware::Cpc(cpc) = &self.hardware else {
-            return Err(
-                "screen draws a CPC's memory only; use monitor for a Spectrum's picture".to_owned(),
-            );
+            return Err(UNSCREENED.to_owned());
         };
         let screen = screen::settle(asked, cpc.machine())?;
         let picture = screen::draw(&screen, cpc.ram());
@@ -1731,22 +1913,12 @@ impl Built {
             .collect())
     }
 
-    // The same in a CPC's RAM by its own addresses, to the RAM's end unless
-    // `last` is given.
-    pub fn find_ram(
-        &self,
-        first: u32,
-        last: Option<u32>,
-        pattern: &[(u8, u8)],
-    ) -> Result<Vec<u32>, String> {
-        let memory = self.cpc_ram("search")?;
-        within(memory, first, "ram")?;
-        let last = last.unwrap_or(memory.len() as u32 - 1);
-        within(memory, last, "to")?;
-        in_order(first, last, "ram")?;
-        Ok(matching(&memory[first as usize..=last as usize], pattern)
+    // The same in a memory, by the offsets in it, from first to last.
+    pub fn find_in(&self, memory: Memory, first: u32, last: u32, pattern: &[(u8, u8)]) -> Vec<u32> {
+        let bytes = &self.memory_from(memory.first)[first as usize..=last as usize];
+        matching(bytes, pattern)
             .map(|offset| first + offset as u32)
-            .collect())
+            .collect()
     }
 
     // Instructions as the processor reads them, from an address on.
@@ -1756,28 +1928,54 @@ impl Built {
         instructions: u16,
         most_bytes: usize,
     ) -> Result<Vec<(u32, Vec<u8>, disassembly::Instruction)>, String> {
-        let read = |address| self.read(address);
-        let rom = self.lower_rom();
-        listing(&read, rom, None, address, instructions, most_bytes)
+        let read = |address: u32| self.read(address as u16);
+        let processor = |address: u16| self.read(address);
+        let lister = Lister {
+            read: &read,
+            size: 0x10000,
+            wraps: true,
+            restarts: self.lower_rom().map(|lower_rom| Restarts {
+                read: &processor,
+                lower_rom,
+            }),
+            written: &|address| format!("&{address:04X}"),
+        };
+        listing(&lister, address.into(), instructions, most_bytes)
     }
 
-    // The same in a CPC's RAM by its own addresses: the 64K that holds `ram`,
-    // listed as the processor's view is when that 64K is all it reads, the
-    // ROMs disabled and the base 64K under RAM configuration 0 or a 6128's
-    // second under 2, each instruction given its address in the RAM.
-    pub fn disassemble_ram(
+    // The same in a memory from an offset in it, each instruction given its
+    // offset, a relative jump's target counted in the memory as the
+    // instruction's own offset is, and the listing ending with the memory.
+    // On a CPC a restart is told by the RAM's bytes at it, which the
+    // firmware sets up "so that the restarts operate whatever the current ROM
+    // state is" (SOFT 968, 2.3), save in the lower ROM, whose code runs only
+    // while it is enabled and so reaches its own.
+    pub fn disassemble_in(
         &self,
-        ram: u32,
+        memory: Memory,
+        offset: u32,
         instructions: u16,
         most_bytes: usize,
     ) -> Result<Vec<(u32, Vec<u8>, disassembly::Instruction)>, String> {
-        let memory = self.cpc_ram("disassemble")?;
-        within(memory, ram, "ram")?;
-        let base = ram & !0xFFFF;
-        let window = &memory[base as usize..][..0x10000];
-        let read = |address: u16| window[usize::from(address)];
-        let rom = self.lower_rom();
-        listing(&read, rom, Some(base), ram as u16, instructions, most_bytes)
+        let bytes = self.memory_from(memory.first);
+        let read = |offset: u32| bytes[offset as usize];
+        let held = if memory.first == FIRST_ROM_LOCATION {
+            bytes
+        } else {
+            self.memory_from(0)
+        };
+        let at_restart = |address: u16| held[usize::from(address)];
+        let lister = Lister {
+            read: &read,
+            size: memory.size,
+            wraps: false,
+            restarts: self.lower_rom().map(|lower_rom| Restarts {
+                read: &at_restart,
+                lower_rom,
+            }),
+            written: &|offset| memory.at(offset),
+        };
+        listing(&lister, offset, instructions, most_bytes)
     }
 
     fn lower_rom(&self) -> Option<&[u8; 0x4000]> {
@@ -1798,71 +1996,16 @@ impl Built {
     }
 }
 
-// A refusal of an address in the RAM, given as `named`, past its end.
-fn within(memory: &[u8], ram: u32, named: &str) -> Result<(), String> {
-    let last = memory.len() - 1;
-    if ram as usize > last {
-        return Err(format!(
-            "{named} &{ram:04X} is past &{last:04X}, the end of the RAM; give a {named} of \
-             &{last:04X} or below"
-        ));
-    }
-    Ok(())
-}
-
-// The range of `length` bytes from `ram` in the RAM, refused where it runs past
-// the RAM's end.
-fn ram_span(memory: &[u8], ram: u32, length: usize) -> Result<Range<usize>, String> {
-    within(memory, ram, "ram")?;
-    let start = ram as usize;
-    if memory.len() - start < length {
-        return Err(format!(
-            "{length} bytes from &{ram:04X} run past &{:04X}, the end of the RAM; give at most {} \
-             from there",
-            memory.len() - 1,
-            memory.len() - start
-        ));
-    }
-    Ok(start..start + length)
-}
-
-const UNCOMPARED: &str = "compare reads a CPC's RAM only; a Spectrum's RAM is at &4000 to &FFFF, \
-                          so peek it there in each machine and compare the bytes, and to compare \
-                          with a state, keep the machine with state_keep, peek it, then \
-                          state_restore the state, peek it again, and state_restore the kept \
-                          state to go back";
-
-// The runs of neighbouring addresses at which two RAMs differ, lowest first,
-// from `first` to `last`, or to the last address both hold.
-pub fn differences(
-    ours: &[u8],
-    theirs: &[u8],
-    first: u32,
-    last: Option<u32>,
-) -> Result<Vec<Range<usize>>, String> {
-    let held = ours.len().min(theirs.len()) as u32 - 1;
-    let end = if ours.len() == theirs.len() {
-        "the end of the RAM"
-    } else {
-        "the end of the smaller RAM"
-    };
-    for (named, address) in [("ram", Some(first)), ("to", last)] {
-        if let Some(address) = address.filter(|address| *address > held) {
-            return Err(format!(
-                "{named} &{address:04X} is past &{held:04X}, {end}; give a {named} of &{held:04X} \
-                 or below"
-            ));
-        }
-    }
-    let last = last.unwrap_or(held);
-    in_order(first, last, "ram")?;
-    let differing: Vec<usize> = (first as usize..=last as usize)
-        .filter(|&address| ours[address] != theirs[address])
+// The runs of neighbouring offsets at which two memories differ, lowest
+// first, each memory read from the same offset on.
+pub fn differences(ours: &[u8], theirs: &[u8]) -> Vec<Range<usize>> {
+    let differing: Vec<usize> = (0..ours.len())
+        .filter(|&offset| ours[offset] != theirs[offset])
         .collect();
-    Ok(differing
-        .chunk_by(|address, next| *next == address + 1)
+    differing
+        .chunk_by(|offset, next| *next == offset + 1)
         .map(|run| run[0]..run[run.len() - 1] + 1)
-        .collect())
+        .collect()
 }
 
 // A refusal of a range whose last address, `to`, is below its first, given
@@ -1892,96 +2035,133 @@ fn matching<'a>(memory: &'a [u8], pattern: &'a [(u8, u8)]) -> impl Iterator<Item
         .map(|(offset, _)| offset)
 }
 
-// Instructions from `address` on, read through `read`, a 64K that wraps
-// past &FFFF as the processor's view does, each with its address and its
-// bytes: as many as were asked, or as fit in most_bytes. A CPC gives its
-// `lower_rom`, and a firmware restart that takes an address is listed with
-// the word after it, the two or neither, the word not counted among the
-// instructions. A listing of a CPC's RAM gives `ram_base`, where its 64K
-// starts in the RAM: its addresses count from there, and its refusals speak
-// of the RAM.
+// What a listing reads: `size` bytes through `read`, from 0, which wrap
+// past the last as the processor's 64K does where the listing `wraps`, and
+// otherwise end it there; on a CPC, its restarts; and how its refusals write
+// an address.
+struct Lister<'a> {
+    read: &'a dyn Fn(u32) -> u8,
+    size: u32,
+    wraps: bool,
+    restarts: Option<Restarts<'a>>,
+    written: &'a dyn Fn(u32) -> String,
+}
+
+// Where a CPC's restarts are read from, and the lower ROM they are told by.
+#[derive(Clone, Copy)]
+struct Restarts<'a> {
+    read: &'a dyn Fn(u16) -> u8,
+    lower_rom: &'a [u8; 0x4000],
+}
+
+// Instructions from `address` on, each with its address and its bytes: as
+// many as were asked, or as fit in most_bytes. On a CPC a firmware restart
+// that takes an address is listed with the word after it, the two or
+// neither, the word not counted among the instructions.
 fn listing(
-    read: &dyn Fn(u16) -> u8,
-    lower_rom: Option<&[u8; 0x4000]>,
-    ram_base: Option<u32>,
-    address: u16,
+    lister: &Lister,
+    address: u32,
     instructions: u16,
     most_bytes: usize,
 ) -> Result<Vec<(u32, Vec<u8>, disassembly::Instruction)>, String> {
-    let base = ram_base.unwrap_or(0);
+    let (read, size, written) = (lister.read, lister.size, lister.written);
     let mut listed = Vec::new();
     let (mut at, mut used) = (address, 0);
+    // Where a listing by location met its memory's end: at the instruction,
+    // or at the word after a restart.
+    let mut ended = None;
     for _ in 0..instructions {
-        let Some(instruction) = disassembly::instruction(read, at, most_bytes - used) else {
+        let Some(instruction) =
+            disassembly::instruction_within(read, at, size, lister.wraps, most_bytes - used)
+        else {
             break;
         };
-        let after = at.wrapping_add(instruction.length as u16);
-        let word = lower_rom
-            .filter(|rom| takes_an_address(read, rom, &instruction))
-            .map(|_| disassembly::word_of_data(read, after));
+        let alone = u64::from(at) + instruction.length as u64;
+        let after = (at + instruction.length as u32) % size;
+        let word = lister
+            .restarts
+            .filter(|restarts| takes_an_address(restarts, &instruction))
+            .map(|_| disassembly::word_of_data(read, after, size));
         let length = instruction.length + word.as_ref().map_or(0, |word| word.length);
+        let end = u64::from(at) + length as u64;
+        if !lister.wraps && end > u64::from(size) {
+            ended = Some(alone <= u64::from(size));
+            break;
+        }
         if used + length > most_bytes {
             break;
         }
         for entry in std::iter::once(instruction).chain(word) {
-            let bytes = (0..entry.length as u16)
-                .map(|offset| read(at.wrapping_add(offset)))
+            let length = entry.length as u32;
+            let bytes = (0..length)
+                .map(|offset| read((at + offset) % size))
                 .collect();
-            let next = at.wrapping_add(entry.length as u16);
-            listed.push((base + u32::from(at), bytes, entry));
-            at = next;
+            listed.push((at, bytes, entry));
+            at = (at + length) % size;
         }
         used += length;
+        if !lister.wraps && end == u64::from(size) {
+            break;
+        }
     }
-    if listed.is_empty() {
-        let prefixed = (0..=u16::MAX)
-            .map(|offset| address.wrapping_add(offset))
-            .find(|at| !matches!(read(*at), 0xDD | 0xFD));
-        let first = base + u32::from(address);
-        let form = if ram_base.is_some() { "with ram " } else { "" };
-        return Err(match prefixed {
-            Some(at) => {
-                let last = base + u32::from(at.wrapping_sub(1));
-                format!(
-                    "&{first:04X} starts a chain of DD and FD prefixes running to &{last:04X}, \
-                     which with the instruction it prefixes is longer than the {most_bytes} bytes \
-                     a listing reads; the last prefix decides the instruction, so disassemble \
-                     {form}from &{last:04X}"
-                )
-            }
-            None => {
-                let held = match ram_base {
-                    Some(base) => format!("&{base:04X} to &{:04X} of the RAM", base + 0xFFFF),
-                    None => "memory".to_owned(),
-                };
-                format!(
-                    "{held} holds nothing but DD and FD prefixes, which the processor runs as one \
-                     endless instruction; there is nothing to list"
-                )
-            }
-        });
+    if !listed.is_empty() {
+        return Ok(listed);
     }
-    Ok(listed)
+    let last = written(size - 1);
+    if let Some(word) = ended {
+        let start = written(address);
+        let reaching = if word {
+            format!("the restart at {start} and the word after it run")
+        } else {
+            format!("the instruction at {start} runs")
+        };
+        return Err(format!(
+            "{reaching} past {last}, the end of the memory, where a listing by location ends; \
+             read the bytes with peek, or disassemble by an address the processor reaches them at"
+        ));
+    }
+    let reach = if lister.wraps { size } else { size - address };
+    let prefixed = (0..reach)
+        .map(|step| (address + step) % size)
+        .find(|at| !matches!(read(*at), 0xDD | 0xFD));
+    Err(match prefixed {
+        Some(at) => {
+            let chain_end = written((at + size - 1) % size);
+            format!(
+                "{} starts a chain of DD and FD prefixes running to {chain_end}, which with the \
+                 instruction it prefixes is longer than the {most_bytes} bytes a listing reads; \
+                 the last prefix decides the instruction, so disassemble from {chain_end}",
+                written(address)
+            )
+        }
+        None if lister.wraps => "memory holds nothing but DD and FD prefixes, which the \
+                                 processor runs as one endless instruction; there is nothing to \
+                                 list"
+            .to_owned(),
+        None => format!(
+            "{} to {last} hold nothing but DD and FD prefixes, which the processor runs as one \
+             instruction with what follows; there is nothing to list",
+            written(address)
+        ),
+    })
 }
 
 // Whether an instruction is a restart that takes the two bytes after it as
 // an address, as the CPC firmware's LOW JUMP, SIDE CALL, FAR CALL and FIRM
 // JUMP do (SOFT 968, 2.3, https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual):
-// only while the first three bytes at the restart, read through `read`, are
-// the lower ROM's JP, which the RAM beneath the ROM holds too, the area being
-// "set up so that the restarts operate whatever the current ROM state is". A
-// program that disables the ROM may put its own restart there, as Aliens
-// makes RST &28 its key test.
-fn takes_an_address(
-    read: &dyn Fn(u16) -> u8,
-    lower_rom: &[u8; 0x4000],
-    instruction: &disassembly::Instruction,
-) -> bool {
+// only while the first three bytes at the restart, read where `restarts`
+// says, are the lower ROM's JP, which the RAM beneath the ROM holds too, the
+// area being "set up so that the restarts operate whatever the current ROM
+// state is". A program that disables the ROM may put its own restart there,
+// as Aliens makes RST &28 its key test.
+fn takes_an_address(restarts: &Restarts, instruction: &disassembly::Instruction) -> bool {
     let Some(restart @ (0x08 | 0x10 | 0x18 | 0x28)) = instruction.target else {
         return false;
     };
+    let restart = restart as u16;
     instruction.text.starts_with("RST ")
-        && (restart..restart + 3).all(|address| read(address) == lower_rom[usize::from(address)])
+        && (restart..restart + 3)
+            .all(|address| (restarts.read)(address) == restarts.lower_rom[usize::from(address)])
 }
 
 #[cfg(test)]
@@ -1999,6 +2179,8 @@ mod tests {
         ("cpc464.rom", 0x8000, 0x46),
         ("amsdos.rom", 0x4000, 0xAD),
         ("spectrum48.rom", 0x4000, 0x48),
+        ("spectrumplus2-0.rom", 0x4000, 0x20),
+        ("spectrumplus2-1.rom", 0x4000, 0x21),
     ];
 
     struct Roms(PathBuf);
@@ -2039,7 +2221,7 @@ mod tests {
         assert!(!rom.is_null(), "no ROM is fitted");
         // SAFETY: every ROM a CPC is handed is 16K, and the machine holding
         // it stands while it is copied.
-        unsafe { std::slice::from_raw_parts(rom, CPC_ROM_SIZE) }.to_vec()
+        unsafe { std::slice::from_raw_parts(rom, ROM_SIZE) }.to_vec()
     }
 
     fn build(name: &str, roms: &Roms) -> Built {
@@ -2058,10 +2240,14 @@ mod tests {
         }
     }
 
+    // A machine as the tests compare it with the command line's: its name,
+    // its firmware's files, its RAM, whether it has the disc interface, and a
+    // Spectrum's model.
+    type Listed = (String, Vec<String>, usize, bool, Option<String>);
+
     // The command line's own table, read from its source, so that a machine
-    // it gains or changes cannot go unnoticed here: each machine's name, its
-    // firmware, its RAM and whether it has the disc interface.
-    fn command_line_machines() -> Vec<(String, String, usize, bool)> {
+    // it gains or changes cannot go unnoticed here.
+    fn command_line_machines() -> Vec<Listed> {
         let path = Path::new(env!("COLOPHON_MCP_EMULATOR_DIR")).join("cli/main.c");
         let source = fs::read_to_string(&path).expect("the command line's source");
         let (_, table) = source
@@ -2072,28 +2258,33 @@ mod tests {
             .split("{.kind =")
             .skip(1)
             .map(|entry| {
-                let field = |name: &str| {
-                    let (_, value) = entry
-                        .split_once(&format!(".{name} = "))
-                        .unwrap_or_else(|| panic!("no {name} in {entry}"));
-                    value
-                        .split(',')
-                        .next()
-                        .unwrap_or(value)
-                        .trim()
-                        .trim_matches('"')
-                        .to_owned()
+                let given = |name: &str| {
+                    let (_, value) = entry.split_once(&format!(".{name} = "))?;
+                    let end = match value.find('}') {
+                        Some(brace) if value.starts_with('{') => brace + 1,
+                        _ => value.find(',').unwrap_or(value.len()),
+                    };
+                    Some(value[..end].trim().trim_matches('"').to_owned())
                 };
+                let field =
+                    |name: &str| given(name).unwrap_or_else(|| panic!("no {name} in {entry}"));
                 let ram_size = match field("ram_size").as_str() {
                     "SPECTRUM_RAM_48K" => SPECTRUM_RAM_48K as usize,
+                    "SPECTRUM_RAM_128K" => SPECTRUM_RAM_128K as usize,
                     size => usize::from_str_radix(size.trim_start_matches("0x"), 16)
                         .unwrap_or_else(|_| panic!("a RAM size of {size}")),
                 };
+                let files = field("rom_files")
+                    .trim_matches(['{', '}'])
+                    .split(',')
+                    .map(|file| file.trim().trim_matches('"').to_owned())
+                    .collect();
                 (
                     field("name"),
-                    field("rom_file"),
+                    files,
                     ram_size,
                     field("disc_interface") == "true",
+                    given("spectrum_model"),
                 )
             })
             .collect()
@@ -2101,7 +2292,7 @@ mod tests {
 
     #[test]
     fn the_machines_are_the_command_lines() {
-        let table: Vec<(String, String, usize, bool)> = MACHINES
+        let table: Vec<Listed> = MACHINES
             .iter()
             .map(|machine| match machine.board {
                 Board::Cpc {
@@ -2111,15 +2302,28 @@ mod tests {
                     ..
                 } => (
                     machine.name.to_owned(),
-                    firmware.to_owned(),
+                    vec![firmware.to_owned()],
                     ram_size,
                     disc_interface,
+                    None,
                 ),
-                Board::Spectrum { firmware, ram_size } => (
+                Board::Spectrum {
+                    model,
+                    firmware,
+                    ram_size,
+                } => (
                     machine.name.to_owned(),
-                    firmware.to_owned(),
+                    firmware.iter().map(|file| (*file).to_owned()).collect(),
                     ram_size,
                     false,
+                    Some(
+                        match model {
+                            SPECTRUM_48K => "SPECTRUM_48K",
+                            SPECTRUM_PLUS2 => "SPECTRUM_PLUS2",
+                            _ => panic!("a model the table has no name for"),
+                        }
+                        .to_owned(),
+                    ),
                 ),
             })
             .collect();
@@ -2172,17 +2376,35 @@ mod tests {
         }
     }
 
+    // As run_spectrum does: the model given, and its ROM files one after
+    // another.
     #[test]
-    fn the_spectrum_is_wired_as_the_command_line_wires_it() {
+    fn each_spectrum_is_wired_as_the_command_line_wires_it() {
         let roms = Roms::new(STAND_INS);
-        let Hardware::Spectrum(spectrum) = build("spectrum48", &roms).hardware else {
-            panic!("spectrum48 is built as a CPC");
-        };
-        let machine = spectrum.machine();
-        assert_eq!(machine.ram_size, SPECTRUM_RAM_48K);
-        // SAFETY: as for a CPC's ROMs, at the Spectrum's size.
-        let rom = unsafe { std::slice::from_raw_parts(machine.rom, SPECTRUM_ROM_SIZE as usize) };
-        assert_eq!(rom, roms.contents("spectrum48.rom"));
+        for machine in MACHINES {
+            let Board::Spectrum {
+                model,
+                firmware,
+                ram_size,
+            } = machine.board
+            else {
+                continue;
+            };
+            let name = machine.name;
+            let Hardware::Spectrum(spectrum) = build(name, &roms).hardware else {
+                panic!("{name} is built as a CPC");
+            };
+            let machine = spectrum.machine();
+            assert_eq!(machine.model, model, "{name}");
+            assert_eq!(machine.ram_size as usize, ram_size, "{name}");
+            let held: Vec<u8> = firmware
+                .iter()
+                .flat_map(|file| roms.contents(file))
+                .collect();
+            // SAFETY: as for a CPC's ROMs, at the size of the files read.
+            let rom = unsafe { std::slice::from_raw_parts(machine.rom, held.len()) };
+            assert_eq!(rom, held, "{name}");
+        }
     }
 
     // NIST's worked examples of SHA-256, its "One Block Message Sample" and

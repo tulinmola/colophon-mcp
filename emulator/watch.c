@@ -14,16 +14,19 @@ static bool agrees(const mcp_condition_t *condition, mcp_kind_t kind, uint16_t a
   if (kind == MCP_IN || kind == MCP_OUT) {
     return ((address ^ condition->first) & condition->mask) == 0;
   }
-  if (address < condition->first || address > condition->last) {
-    return false;
-  }
-  return condition->memory == MCP_ANY_MEMORY ||
-         (condition->memory == MCP_ROM) == (location >= MCP_FIRST_ROM_LOCATION);
+  uint32_t reached = condition->located ? location : address;
+  return reached >= condition->first && reached <= condition->last;
+}
+
+/* The byte memory holds at an offset from an address or a location. */
+static uint8_t held_at(const mcp_watch_t *watch, bool located, uint32_t first, uint32_t offset) {
+  return located ? watch->peek_location(watch->machine, first + offset)
+                 : watch->peek(watch->machine, (uint16_t)(first + offset));
 }
 
 static bool holds(const mcp_watch_t *watch, const mcp_guard_t *guard) {
   for (uint32_t offset = 0; offset < guard->length; offset++) {
-    uint8_t byte = watch->peek(watch->machine, (uint16_t)(guard->address + offset));
+    uint8_t byte = held_at(watch, guard->located, guard->first, offset);
     if ((byte & guard->masks[offset]) != guard->bytes[offset]) {
       return false;
     }
@@ -135,10 +138,11 @@ static void capture(mcp_watch_t *watch, const z80_t *cpu) {
     uint32_t byte = 0;
     for (uint32_t index = 0; index < watch->span_count; index++) {
       const mcp_span_t *span = &watch->spans[index];
-      uint16_t first = mcp_z80_start(cpu, span->start, span->address);
+      bool located = span->start == MCP_START_LOCATION;
+      uint32_t first =
+          located ? span->first : mcp_z80_start(cpu, span->start, (uint16_t)span->first);
       for (uint32_t offset = 0; offset < span->length; offset++) {
-        uint16_t address = (uint16_t)(first + offset);
-        kept->memory[byte++] = watch->peek(watch->machine, address);
+        kept->memory[byte++] = held_at(watch, located, first, offset);
       }
     }
     watch->matches[slot].captured = true;
@@ -220,19 +224,21 @@ void mcp_watch_set_up(mcp_watch_t *watch) {
 }
 
 /* A request is seen as it first reaches the bus: a machine whose board holds
-   the processor's clock or WAIT keeps it there for more than one tick. A CPC
-   answers a port read again on every tick WAIT holds it (its cpc_tick), and
-   the processor takes the byte the last of them leaves on the bus (z80.c's
-   IO_READ_T4), so a port read matched is given each tick's byte while it is
-   held; memory answers the same byte throughout. */
+   the processor's clock or WAIT keeps it there for more than one tick. The
+   processor takes a port read's byte on the tick after the last that shows
+   the request (z80.c's IO_READ_T4), and a port answers again until then: a
+   CPC's on every tick WAIT holds the read, the last answer staying on the bus
+   for that tick (its cpc_tick), and a Spectrum's on that tick itself (its
+   spectrum_tick; colophon-emulator at e2c7278). So a port read matched is
+   given each tick's byte until the processor has taken one; memory answers
+   the same byte throughout. */
 void mcp_watch_after(mcp_watch_t *watch, const z80_t *cpu, const monitor_t *monitor,
                      uint64_t before, uint64_t pins, uint64_t tick, bool changed) {
   uint16_t address = z80_address(pins);
   uint8_t value = z80_data(pins);
-  if ((pins & (Z80_IORQ | Z80_RD)) != (Z80_IORQ | Z80_RD)) {
-    watch->port_read_held = false;
-  } else if (watch->port_read_held) {
+  if (watch->port_read_held) {
     watch->matches[watch->port_read_match].value = value;
+    watch->port_read_held = (pins & (Z80_IORQ | Z80_RD)) == (Z80_IORQ | Z80_RD);
   }
   bool opcode = (pins & Z80_M1) != 0;
   if (mcp_request_began(before, pins, Z80_MREQ | Z80_RD)) {

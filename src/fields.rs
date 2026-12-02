@@ -347,8 +347,9 @@ mod tests {
 
     fn spectrum() -> Spectrum {
         Spectrum::new(
+            spectrum_model_SPECTRUM_48K,
             vec![0; SPECTRUM_RAM_48K as usize].into_boxed_slice(),
-            Box::new([0; SPECTRUM_ROM_SIZE as usize]),
+            Box::new([0; SPECTRUM_48K_ROM_SIZE as usize]),
         )
     }
 
@@ -410,7 +411,8 @@ mod tests {
 
     // What the headers hold by pointer, and nothing else, is left out:
     // cpc.h, crtc.h, spectrum.h, monitor.h, upd765.h, drive.h, floppy.h,
-    // tape.h and tzx.h.
+    // tape.h and tzx.h, whose reader asks its machine by a function and keeps
+    // what it asks about.
     #[test]
     fn only_pointers_are_left_out() {
         assert_eq!(
@@ -431,6 +433,8 @@ mod tests {
                 "spectrum_t.tape",
                 "tape_t.reader",
                 "tape_t.source",
+                "tzx_machine.asked",
+                "tzx_machine.in_48k_mode",
                 "tzx_t.image",
                 "upd765_t.drive",
                 "upd765_t.drives",

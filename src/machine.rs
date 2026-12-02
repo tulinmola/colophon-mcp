@@ -11,21 +11,26 @@ use std::sync::{PoisonError, RwLock};
 use serde_json::{Map, Value, json};
 
 use crate::emulator::{
-    CPC_FRAMEBUFFER_HEIGHT, CPC_FRAMEBUFFER_WIDTH, CPC_TICKS_PER_MILLISECOND,
-    FLOPPY_BYTES_PER_REVOLUTION, FLOPPY_MAX_CYLINDERS, FLOPPY_MAX_SIDES, MCP_KINDS,
-    SPECTRUM_FRAMEBUFFER_HEIGHT, SPECTRUM_FRAMEBUFFER_WIDTH, SPECTRUM_RAM_16K, SPECTRUM_RAM_48K,
-    SPECTRUM_ROM_SIZE, SPECTRUM_TICKS_PER_MILLISECOND, cpc_connect_monitor, cpc_fit_disc_interface,
-    cpc_init, cpc_insert_disc, cpc_insert_tape, cpc_peek, cpc_poke, cpc_remap, cpc_set_upper_rom,
-    cpc_snapshot_load, cpc_snapshot_save, cpc_snapshot_size, cpc_t, dsk_read, dsk_write,
-    floppy_give_room, floppy_t, gate_array_rgb as core_gate_array_rgb, keyboard_key,
-    keyboard_press, keyboard_t, mcp_cpc_call, mcp_cpc_check, mcp_cpc_locate, mcp_cpc_locations,
-    mcp_cpc_run, mcp_cpc_step, mcp_floppy_check, mcp_spectrum_call, mcp_spectrum_check,
-    mcp_spectrum_run, mcp_spectrum_seek, mcp_spectrum_step, mcp_watch_t, mcp_z80_halted_for_good,
+    CPC_CLOCK_HERTZ, CPC_FRAMEBUFFER_HEIGHT, CPC_FRAMEBUFFER_WIDTH, FLOPPY_BYTES_PER_REVOLUTION,
+    FLOPPY_MAX_CYLINDERS, FLOPPY_MAX_SIDES, MCP_KINDS, SPECTRUM_48K_RASTER_HEIGHT,
+    SPECTRUM_48K_RASTER_WIDTH, SPECTRUM_48K_ROM_SIZE, SPECTRUM_PLUS2_RASTER_HEIGHT,
+    SPECTRUM_PLUS2_RASTER_WIDTH, SPECTRUM_PLUS2_ROM_SIZE, SPECTRUM_RAM_16K, SPECTRUM_RAM_48K,
+    SPECTRUM_RAM_128K, SPECTRUM_SNAPSHOT_SZX_SCRATCH_SIZE, ULA_SAMPLES_PER_TICK,
+    cpc_connect_monitor, cpc_fit_disc_interface, cpc_init, cpc_insert_disc, cpc_insert_tape,
+    cpc_peek, cpc_poke, cpc_remap, cpc_set_upper_rom, cpc_snapshot_load, cpc_snapshot_save,
+    cpc_snapshot_size, cpc_t, dsk_read, dsk_write, floppy_give_room, floppy_t,
+    gate_array_rgb as core_gate_array_rgb, keyboard_key, keyboard_press, keyboard_t, mcp_cpc_call,
+    mcp_cpc_check, mcp_cpc_locate, mcp_cpc_locations, mcp_cpc_peek_location, mcp_cpc_run,
+    mcp_cpc_step, mcp_floppy_check, mcp_spectrum_call, mcp_spectrum_check, mcp_spectrum_locate,
+    mcp_spectrum_locations, mcp_spectrum_peek_location, mcp_spectrum_run, mcp_spectrum_seek,
+    mcp_spectrum_step, mcp_spectrum_tape_machine, mcp_watch_t, mcp_z80_halted_for_good,
     mcp_z80_start, spectrum_connect_monitor, spectrum_init, spectrum_insert_tape,
-    spectrum_instruction_complete, spectrum_peek, spectrum_poke, spectrum_snapshot_load,
-    spectrum_snapshot_save, spectrum_snapshot_size, spectrum_t, tape_init, tape_insert, tape_play,
-    tape_pulse_t, tape_t, tzx_machine, tzx_machine_TZX_AMSTRAD, tzx_machine_TZX_SPECTRUM,
-    tzx_next_pulse, tzx_open, tzx_t, ula_rgb as core_ula_rgb, z80_instruction_complete, z80_t,
+    spectrum_instruction_complete, spectrum_model, spectrum_model_SPECTRUM_48K as SPECTRUM_48K,
+    spectrum_model_SPECTRUM_PLUS2 as SPECTRUM_PLUS2, spectrum_peek, spectrum_poke,
+    spectrum_snapshot_load_sna, spectrum_snapshot_load_szx, spectrum_snapshot_load_z80,
+    spectrum_snapshot_save_sna, spectrum_snapshot_sna_size, spectrum_t, tape_init, tape_insert,
+    tape_play, tape_pulse_t, tape_t, tzx_machine, tzx_next_pulse, tzx_open, tzx_rules_TZX_AMSTRAD,
+    tzx_t, ula_rgb as core_ula_rgb, z80_instruction_complete, z80_t,
 };
 use crate::fields::Fields;
 
@@ -35,21 +40,20 @@ pub use crate::emulator::{
     mcp_kind_t_MCP_IN as IN, mcp_kind_t_MCP_OUT as OUT, mcp_kind_t_MCP_PSG as PSG,
     mcp_kind_t_MCP_READ as READ, mcp_kind_t_MCP_WRITE as WRITE, mcp_list_t as List,
     mcp_list_t_MCP_COUNT as COUNT, mcp_list_t_MCP_GATHER as GATHER, mcp_list_t_MCP_UNTIL as UNTIL,
-    mcp_match_t as Match, mcp_memory_t as Memory, mcp_memory_t_MCP_ANY_MEMORY as ANY_MEMORY,
-    mcp_memory_t_MCP_RAM as RAM, mcp_memory_t_MCP_ROM as ROM, mcp_place_t as Place,
-    mcp_run_t as Run, mcp_span_t as Span, mcp_start_t as Start,
-    mcp_start_t_MCP_START_ADDRESS as START_ADDRESS, mcp_start_t_MCP_START_PC as START_PC,
+    mcp_match_t as Match, mcp_place_t as Place, mcp_run_t as Run, mcp_span_t as Span,
+    mcp_start_t as Start, mcp_start_t_MCP_START_ADDRESS as START_ADDRESS,
+    mcp_start_t_MCP_START_LOCATION as START_LOCATION, mcp_start_t_MCP_START_PC as START_PC,
     mcp_start_t_MCP_START_SP as START_SP,
 };
 
 pub use crate::emulator::{
     MCP_CAPTURED_BYTES as CAPTURED_BYTES, MCP_FIRST_ROM_LOCATION as FIRST_ROM_LOCATION,
     MCP_GUARD_BYTES as GUARD_BYTES, MCP_ROM_BYTES as ROM_BYTES,
-    MCP_SPECTRUM_LOCATIONS as SPECTRUM_LOCATIONS,
 };
 
 pub const NO_GUARD: Guard = Guard {
-    address: 0,
+    first: 0,
+    located: false,
     length: 0,
     bytes: [0; GUARD_BYTES as usize],
     masks: [0; GUARD_BYTES as usize],
@@ -171,7 +175,10 @@ impl<'a> Watch<'a> {
         );
         assert!(
             spans.iter().all(|span| span.start != START_ADDRESS
-                || u32::from(span.address) + u32::from(span.length) <= 0x10000),
+                || span
+                    .first
+                    .checked_add(u32::from(span.length))
+                    .is_some_and(|end| end <= 0x10000)),
             "a span past &FFFF"
         );
         self.watch.captures = captures.as_mut_ptr();
@@ -192,9 +199,14 @@ impl<'a> Watch<'a> {
 }
 
 // A run watches only when given a watch, whose counts, if it counts, reach
-// every location the machine has, and which has room for captures if a
-// condition captures.
-fn watching(watch: Option<&mut Watch>, locations: u32) -> *mut mcp_watch_t {
+// every location the machine has, which has room for captures if a condition
+// captures, and whose guards and spans at locations read only bytes the
+// machine holds, as the bridge reads them unchecked.
+fn watching(
+    watch: Option<&mut Watch>,
+    locations: u32,
+    holds: impl Fn(u32) -> bool,
+) -> *mut mcp_watch_t {
     watch.map_or(std::ptr::null_mut(), |watch| {
         let seen = &watch.watch;
         assert!(
@@ -204,6 +216,32 @@ fn watching(watch: Option<&mut Watch>, locations: u32) -> *mut mcp_watch_t {
         assert!(
             !watch.capturing || !seen.captures.is_null(),
             "room for captures where a condition captures"
+        );
+        let all_held = |first: u32, length: u32| {
+            first
+                .checked_add(length)
+                .is_some_and(|end| (first..end).all(&holds))
+        };
+        // SAFETY: the watch borrows its conditions and its spans, which it
+        // was given as these pointers and counts.
+        let (conditions, spans) = unsafe {
+            (
+                std::slice::from_raw_parts(seen.conditions, seen.condition_count as usize),
+                if seen.spans.is_null() {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(seen.spans, seen.span_count as usize)
+                },
+            )
+        };
+        assert!(
+            conditions.iter().all(|condition| !condition.when.located
+                || all_held(condition.when.first, condition.when.length.into()))
+                && spans
+                    .iter()
+                    .all(|span| span.start != START_LOCATION
+                        || all_held(span.first, span.length.into())),
+            "guards and spans at locations the machine holds"
         );
         &raw mut watch.watch
     })
@@ -444,14 +482,9 @@ struct Tape {
 }
 
 impl Tape {
-    // Opens the image as a tape for the machine named, whose ticks are
-    // ticks_per_millisecond to the millisecond, in a deck of its own, with its
-    // reader at the tape's start and the deck stopped.
-    fn open(
-        contents: &[u8],
-        ticks_per_millisecond: u32,
-        machine: tzx_machine,
-    ) -> Result<Tape, String> {
+    // Opens the image as a tape for the machine described, in a deck of its
+    // own, with its reader at the tape's start and the deck stopped.
+    fn open(contents: &[u8], machine: tzx_machine) -> Result<Tape, String> {
         let length = u32::try_from(contents.len()).expect("a tape of less than 4GB");
         let image = Handed::new(contents.to_vec().into_boxed_slice());
         // SAFETY: all-zero bytes are a value of every field of the deck and
@@ -466,7 +499,6 @@ impl Tape {
                 &raw mut (*deck_at).reader,
                 image.as_ptr().cast(),
                 length,
-                ticks_per_millisecond,
                 machine,
                 &mut sentence,
             )
@@ -496,7 +528,6 @@ impl Tape {
         reader: &Value,
         ticks: u64,
         buffers: &mut Buffers,
-        ticks_per_millisecond: u32,
         machine: tzx_machine,
     ) -> Result<Tape, String> {
         // SAFETY: as for a deck's.
@@ -508,11 +539,7 @@ impl Tape {
                 "reader.image_length is {length}, larger than the {MOST_MEDIUM_BYTES} bytes a tape holds"
             ));
         }
-        let tape = Tape::open(
-            buffers.take(length, "the tape's image")?,
-            ticks_per_millisecond,
-            machine,
-        )?;
+        let tape = Tape::open(buffers.take(length, "the tape's image")?, machine)?;
         let wanted = kept.encode();
         // SAFETY: the deck is this tape's alone, and its reader borrows the
         // image held beside it.
@@ -588,6 +615,11 @@ pub struct SpectrumState {
     ram: Box<[u8]>,
     framebuffer: Box<[u8]>,
     tape: Option<(Rc<Tape>, Deck)>,
+}
+
+// What a snapshot reader leaves behind: nothing, or the core's sentence.
+fn loaded(read: bool, sentence: *const c_char) -> Result<(), String> {
+    if read { Ok(()) } else { Err(problem(sentence)) }
 }
 
 // What a snapshot writer leaves behind: the bytes, or the core's sentence.
@@ -717,6 +749,10 @@ fn filed_tape<'a>(
 }
 
 impl SpectrumState {
+    pub fn ram(&self) -> &[u8] {
+        &self.ram
+    }
+
     pub fn filed(&self) -> Filed<'_> {
         let mut buffers: Vec<&[u8]> = vec![&self.ram, &self.framebuffer];
         let (tape, reader) = filed_tape(self.tape.as_ref(), &mut buffers);
@@ -727,6 +763,15 @@ impl SpectrumState {
         Filed { fields, buffers }
     }
 }
+
+// A CPC's tape is read by Amstrad's rules at its clock, with no 48K mode to
+// ask about.
+const CPC_TAPE_MACHINE: tzx_machine = tzx_machine {
+    rules: tzx_rules_TZX_AMSTRAD,
+    clock_hertz: CPC_CLOCK_HERTZ,
+    in_48k_mode: None,
+    asked: std::ptr::null(),
+};
 
 pub struct Cpc {
     machine: Handed<cpc_t>,
@@ -801,14 +846,17 @@ impl Cpc {
 
     pub fn run(&mut self, frames: u32, limit: u64, watch: Option<&mut Watch>) -> Run {
         let _running = CORE_BUFFERS.read().unwrap_or_else(PoisonError::into_inner);
-        let watch = watching(watch, self.locations());
+        let watch = watching(watch, self.locations(), |location| {
+            self.memory_from(location).is_some()
+        });
         // SAFETY: the machine and what it was handed stand where they were,
         // and a watch borrows its conditions, 64 at most, its room for
         // matches, its counts, its room for captures and its spans, which are
         // as long as it says, for as long as it lives, and has counts for
         // every location the machine has wherever a condition is in the count
         // list, and room for a capture beside each match, of spans holding
-        // CAPTURED_BYTES at most, wherever a condition captures.
+        // CAPTURED_BYTES at most, wherever a condition captures; and its
+        // guards and spans at locations read only bytes the machine holds.
         unsafe { mcp_cpc_run(self.machine.as_ptr(), frames, limit, watch) }
     }
 
@@ -822,6 +870,46 @@ impl Cpc {
     pub fn locations(&self) -> u32 {
         // SAFETY: the machine is only read.
         unsafe { mcp_cpc_locations(self.machine.as_ptr()) }
+    }
+
+    // The bytes from a location to the end of the RAM or the ROM that holds
+    // it, as mcp.h numbers locations; none past the RAM, nor in a socket
+    // the machine holds no ROM in, as one restored from a state kept before
+    // the ROM was fitted does not, though the ROM is held beside it.
+    pub fn memory_from(&self, location: u32) -> Option<&[u8]> {
+        let (memory, offset): (&[u8], u32) = match location.checked_sub(FIRST_ROM_LOCATION) {
+            None => (self.ram(), location),
+            Some(rom) => {
+                let chip = match rom / ROM_BYTES {
+                    0 => self.lower_rom(),
+                    socket => {
+                        let number = u8::try_from(socket - 1).ok()?;
+                        let rom = self.upper_roms.get(&number)?;
+                        let fitted = self.machine().upper_roms[usize::from(number)];
+                        if fitted != rom.as_ptr().cast_const().cast() {
+                            return None;
+                        }
+                        // SAFETY: the core takes an upper ROM as const and
+                        // never writes it.
+                        unsafe { &*rom.as_ptr() }
+                    }
+                };
+                (chip, rom % ROM_BYTES)
+            }
+        };
+        memory
+            .get(offset as usize..)
+            .filter(|bytes| !bytes.is_empty())
+    }
+
+    pub fn peek_location(&self, location: u32) -> u8 {
+        assert!(
+            self.memory_from(location).is_some(),
+            "a location the machine holds"
+        );
+        // SAFETY: the location is in the RAM or in a ROM fitted, which stand
+        // where they were handed.
+        unsafe { mcp_cpc_peek_location(self.machine.as_ptr(), location) }
     }
 
     pub fn call(&mut self, address: u16) -> Result<(), String> {
@@ -861,7 +949,7 @@ impl Cpc {
         let mut sentence = std::ptr::null();
         // SAFETY: the bytes are only read, for as long as the call, and the
         // RAM they are copied into is the machine's own.
-        let loaded = unsafe {
+        let read = unsafe {
             cpc_snapshot_load(
                 self.machine.as_ptr(),
                 bytes.as_ptr(),
@@ -869,11 +957,7 @@ impl Cpc {
                 &mut sentence,
             )
         };
-        if loaded {
-            Ok(())
-        } else {
-            Err(problem(sentence))
-        }
+        loaded(read, sentence)
     }
 
     // Reads the image onto a medium of its own, with room to format every
@@ -949,7 +1033,7 @@ impl Cpc {
     // it; the machine's motor line turns the reel. A refused image leaves the
     // deck as it was.
     pub fn insert_tape(&mut self, contents: &[u8]) -> Result<(), String> {
-        let tape = Tape::open(contents, CPC_TICKS_PER_MILLISECOND, tzx_machine_TZX_AMSTRAD)?;
+        let tape = Tape::open(contents, CPC_TAPE_MACHINE)?;
         // SAFETY: the machine points at the deck, which is held beside the
         // machine for as long as it or a state holds it.
         unsafe {
@@ -1045,8 +1129,7 @@ impl Cpc {
                 field(fields, "reader")?,
                 ticks,
                 buffers,
-                CPC_TICKS_PER_MILLISECOND,
-                tzx_machine_TZX_AMSTRAD,
+                CPC_TAPE_MACHINE,
             )?)),
         };
         written.tape = tape.as_ref().map_or(std::ptr::null_mut(), |tape| {
@@ -1137,32 +1220,64 @@ impl Cpc {
     }
 }
 
+// A model's raster, the whole of every frame its ULA draws (spectrum.h), at
+// ULA_SAMPLES_PER_TICK samples to a tick.
+pub fn spectrum_raster(model: spectrum_model) -> (u32, u32) {
+    match model {
+        SPECTRUM_48K => (SPECTRUM_48K_RASTER_WIDTH, SPECTRUM_48K_RASTER_HEIGHT),
+        SPECTRUM_PLUS2 => (SPECTRUM_PLUS2_RASTER_WIDTH, SPECTRUM_PLUS2_RASTER_HEIGHT),
+        _ => panic!("no Spectrum is of model {model}"),
+    }
+}
+
+pub fn spectrum_frame_ticks(model: spectrum_model) -> u64 {
+    let (width, height) = spectrum_raster(model);
+    u64::from(width / ULA_SAMPLES_PER_TICK * height)
+}
+
+// The RAM a model fits and the ROM it holds, as spectrum.h gives them.
+pub fn spectrum_memories(model: spectrum_model) -> (&'static [u32], u32) {
+    match model {
+        SPECTRUM_48K => (&[SPECTRUM_RAM_16K, SPECTRUM_RAM_48K], SPECTRUM_48K_ROM_SIZE),
+        SPECTRUM_PLUS2 => (&[SPECTRUM_RAM_128K], SPECTRUM_PLUS2_ROM_SIZE),
+        _ => panic!("no Spectrum is of model {model}"),
+    }
+}
+
 pub struct Spectrum {
     machine: Handed<spectrum_t>,
     ram: Handed<[u8]>,
-    _rom: Handed<[u8; SPECTRUM_ROM_SIZE as usize]>,
+    rom: Handed<[u8]>,
     framebuffer: Handed<[u8]>,
     tape: Option<Rc<Tape>>,
 }
 
 impl Spectrum {
-    pub fn new(ram: Box<[u8]>, rom: Box<[u8; SPECTRUM_ROM_SIZE as usize]>) -> Spectrum {
+    pub fn new(model: spectrum_model, ram: Box<[u8]>, rom: Box<[u8]>) -> Spectrum {
+        let (rams, rom_size) = spectrum_memories(model);
         assert!(
-            [SPECTRUM_RAM_16K as usize, SPECTRUM_RAM_48K as usize].contains(&ram.len()),
-            "a Spectrum takes 16K or 48K of RAM, not {} bytes",
+            rams.iter().any(|size| *size as usize == ram.len()),
+            "a Spectrum of this model takes {rams:?} bytes of RAM, not {}",
             ram.len()
+        );
+        assert_eq!(
+            rom.len(),
+            rom_size as usize,
+            "the ROM a Spectrum of this model holds"
         );
         let ram_size = ram.len() as u32;
         // SAFETY: as for a CPC, all-zero bytes are a value of every field.
         let machine = Handed::new(unsafe { Box::<spectrum_t>::new_zeroed().assume_init() });
         let ram = Handed::new(ram);
         let rom = Handed::new(rom);
-        let framebuffer = framebuffer(SPECTRUM_FRAMEBUFFER_WIDTH, SPECTRUM_FRAMEBUFFER_HEIGHT);
+        let (width, height) = spectrum_raster(model);
+        let framebuffer = framebuffer(width, height);
         // SAFETY: as for a CPC, what is handed over outlives the machine, and
-        // the RAM is one of the two sizes spectrum_init knows.
+        // the RAM and the ROM are of the sizes spectrum.h gives the model.
         unsafe {
             spectrum_init(
                 machine.as_ptr(),
+                model,
                 ram.as_ptr().cast(),
                 ram_size,
                 rom.as_ptr().cast(),
@@ -1172,7 +1287,7 @@ impl Spectrum {
         Spectrum {
             machine,
             ram,
-            _rom: rom,
+            rom,
             framebuffer,
             tape: None,
         }
@@ -1182,11 +1297,7 @@ impl Spectrum {
     // the tape there, which is freed once neither the deck nor any state
     // holds it, and presses PLAY. A refused image leaves the deck as it was.
     pub fn insert_tape(&mut self, contents: &[u8]) -> Result<(), String> {
-        let tape = Tape::open(
-            contents,
-            SPECTRUM_TICKS_PER_MILLISECOND,
-            tzx_machine_TZX_SPECTRUM,
-        )?;
+        let tape = Tape::open(contents, self.tape_machine())?;
         // SAFETY: the machine points at the deck, which is held beside the
         // machine for as long as it or a state holds it.
         unsafe {
@@ -1233,6 +1344,14 @@ impl Spectrum {
         set_whole(&mut written, field(fields, "spectrum_t")?, "spectrum_t")?;
         let ram = buffers.take(self.ram().len(), "the RAM")?;
         let framebuffer = buffers.take(self.framebuffer().len(), "the picture")?;
+        // The tape is played again to where the file's reader stood, and
+        // block 0x2A asks whether the machine is in 48K mode as the tape
+        // passes it: the machine the file holds, as this one becomes only
+        // once the tape is found.
+        // SAFETY: the reader asks only while it is played here, where the
+        // machine written stands, and spectrum_in_48k_mode reads its model
+        // and its bank register and nothing it points at.
+        let filed = unsafe { mcp_spectrum_tape_machine(&written) };
         let tape = match field(fields, "tape")? {
             Value::Null => None,
             deck => Some(Rc::new(Tape::filed(
@@ -1240,8 +1359,7 @@ impl Spectrum {
                 field(fields, "reader")?,
                 ticks,
                 buffers,
-                SPECTRUM_TICKS_PER_MILLISECOND,
-                tzx_machine_TZX_SPECTRUM,
+                filed,
             )?)),
         };
         written.tape = tape.as_ref().map_or(std::ptr::null_mut(), |tape| {
@@ -1250,6 +1368,10 @@ impl Spectrum {
         });
         self.check(&written)?;
         *self.machine_mut() = written;
+        if let Some(tape) = &tape {
+            // SAFETY: the deck is this machine's alone now, and not playing.
+            unsafe { (*tape.deck.as_ptr()).reader.machine = self.tape_machine() };
+        }
         self.seek();
         // SAFETY: as for a CPC's.
         unsafe {
@@ -1260,17 +1382,25 @@ impl Spectrum {
         Ok(())
     }
 
-    // The machine as a 48K snapshot, which leaves the machine as it stands:
-    // the two bytes its program counter takes below the stack pointer are
-    // the snapshot's alone.
-    pub fn snapshot_save(&self) -> Result<Vec<u8>, String> {
+    // The machine a tape is read for: this one, asked from inside its own ticks
+    // whether it is in 48K mode.
+    fn tape_machine(&self) -> tzx_machine {
+        // SAFETY: the machine is only read here, and the reader that keeps its
+        // address is held beside it.
+        unsafe { mcp_spectrum_tape_machine(self.machine.as_ptr()) }
+    }
+
+    // The machine as an SNA snapshot in its model's format, which leaves the
+    // machine as it stands: the two bytes a 48K's program counter takes below
+    // its stack pointer are the snapshot's alone.
+    pub fn snapshot_save_sna(&self) -> Result<Vec<u8>, String> {
         // SAFETY: the machine is only read.
-        let size = unsafe { spectrum_snapshot_size(self.machine.as_ptr()) };
+        let size = unsafe { spectrum_snapshot_sna_size(self.machine.as_ptr()) };
         let mut bytes = vec![0; size];
         let mut sentence = std::ptr::null();
         // SAFETY: as for a CPC's.
         let written = unsafe {
-            spectrum_snapshot_save(
+            spectrum_snapshot_save_sna(
                 self.machine.as_ptr(),
                 bytes.as_mut_ptr(),
                 size,
@@ -1286,8 +1416,42 @@ impl Spectrum {
         unsafe { spectrum_instruction_complete(self.machine.as_ptr()) }
     }
 
+    pub fn locations(&self) -> u32 {
+        // SAFETY: the machine is only read.
+        unsafe { mcp_spectrum_locations(self.machine.as_ptr()) }
+    }
+
+    pub fn locate(&self, address: u16) -> u32 {
+        // SAFETY: the machine is only read.
+        unsafe { mcp_spectrum_locate(self.machine.as_ptr(), address) }
+    }
+
+    // As for a CPC's, a +2's two ROMs being one after the other.
+    pub fn memory_from(&self, location: u32) -> Option<&[u8]> {
+        let memory: &[u8] = match location.checked_sub(FIRST_ROM_LOCATION) {
+            None => self.ram().get(location as usize..)?,
+            Some(rom) => {
+                let end = (rom / ROM_BYTES + 1) * ROM_BYTES;
+                self.rom().get(rom as usize..end as usize)?
+            }
+        };
+        Some(memory).filter(|bytes| !bytes.is_empty())
+    }
+
+    pub fn peek_location(&self, location: u32) -> u8 {
+        assert!(
+            self.memory_from(location).is_some(),
+            "a location the machine holds"
+        );
+        // SAFETY: the location is in the RAM or the ROM, which stand where
+        // they were handed.
+        unsafe { mcp_spectrum_peek_location(self.machine.as_ptr(), location) }
+    }
+
     pub fn run(&mut self, frames: u32, limit: u64, watch: Option<&mut Watch>) -> Run {
-        let watch = watching(watch, SPECTRUM_LOCATIONS);
+        let watch = watching(watch, self.locations(), |location| {
+            self.memory_from(location).is_some()
+        });
         // SAFETY: as for a CPC's run.
         unsafe { mcp_spectrum_run(self.machine.as_ptr(), frames, limit, watch) }
     }
@@ -1318,22 +1482,49 @@ impl Spectrum {
         unsafe { spectrum_poke(self.machine.as_ptr(), address, value) }
     }
 
-    pub fn snapshot_load(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub fn snapshot_load_sna(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut sentence = std::ptr::null();
         // SAFETY: as for a CPC's snapshot.
-        let loaded = unsafe {
-            spectrum_snapshot_load(
+        let read = unsafe {
+            spectrum_snapshot_load_sna(
                 self.machine.as_ptr(),
                 bytes.as_ptr(),
                 bytes.len(),
                 &mut sentence,
             )
         };
-        if loaded {
-            Ok(())
-        } else {
-            Err(problem(sentence))
-        }
+        loaded(read, sentence)
+    }
+
+    pub fn snapshot_load_z80(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut sentence = std::ptr::null();
+        // SAFETY: as for a CPC's snapshot.
+        let read = unsafe {
+            spectrum_snapshot_load_z80(
+                self.machine.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+                &mut sentence,
+            )
+        };
+        loaded(read, sentence)
+    }
+
+    pub fn snapshot_load_szx(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut scratch = vec![0; SPECTRUM_SNAPSHOT_SZX_SCRATCH_SIZE as usize];
+        let mut sentence = std::ptr::null();
+        // SAFETY: as for a CPC's snapshot, and the scratch is as long as the
+        // reader takes it to be.
+        let read = unsafe {
+            spectrum_snapshot_load_szx(
+                self.machine.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+                scratch.as_mut_ptr(),
+                &mut sentence,
+            )
+        };
+        loaded(read, sentence)
     }
 
     pub fn seek(&mut self) {
@@ -1361,6 +1552,16 @@ impl Spectrum {
         unsafe { &*self.ram.as_ptr() }
     }
 
+    pub fn rom(&self) -> &[u8] {
+        // SAFETY: the core takes the ROM as const and never writes it.
+        unsafe { &*self.rom.as_ptr() }
+    }
+
+    pub fn ram_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as for a CPC's.
+        unsafe { &mut *self.ram.as_ptr() }
+    }
+
     pub fn framebuffer(&self) -> &[u8] {
         // SAFETY: as for a CPC's.
         unsafe { &*self.framebuffer.as_ptr() }
@@ -1376,9 +1577,9 @@ impl Spectrum {
 mod tests {
     use super::*;
     use crate::emulator::{
-        FLOPPY_MAX_SECTORS, Z80_WAIT, cpc_insert_disc, floppy_add_track, floppy_byte,
-        floppy_data_written, floppy_format_track, floppy_layout_track, floppy_mount, floppy_read,
-        floppy_t, floppy_track_t, floppy_write_byte, spectrum_instruction_complete,
+        FLOPPY_MAX_SECTORS, SPECTRUM_BANK_ROM, Z80_WAIT, cpc_insert_disc, floppy_add_track,
+        floppy_byte, floppy_data_written, floppy_format_track, floppy_layout_track, floppy_mount,
+        floppy_read, floppy_t, floppy_track_t, floppy_write_byte, spectrum_instruction_complete,
         upd765_phase_UPD765_PHASE_COMMAND, upd765_phase_UPD765_PHASE_EXECUTION,
         upd765_phase_UPD765_PHASE_RESULT, upd765_stage_UPD765_STAGE_FORMAT_IDENTITY,
         upd765_stage_UPD765_STAGE_FORMAT_TO_IDENTITY,
@@ -1458,6 +1659,13 @@ mod tests {
         vec![0; SPECTRUM_RAM_48K as usize].into_boxed_slice()
     }
 
+    // A 48K holding the 16K ROM a test writes, and how far its locations run.
+    fn spectrum_48k(ram: Box<[u8]>, rom: Box<[u8; SPECTRUM_48K_ROM_SIZE as usize]>) -> Spectrum {
+        Spectrum::new(SPECTRUM_48K, ram, rom)
+    }
+
+    const SPECTRUM_48K_LOCATIONS: u32 = FIRST_ROM_LOCATION + SPECTRUM_48K_ROM_SIZE;
+
     // Past the frames that fall while the 6845 is being programmed, and
     // standing just after a retrace, halted for good: the first run stops at
     // the HALT, and those from there run as asked.
@@ -1487,7 +1695,7 @@ mod tests {
 
     // As cpc_on_the_standard_screen.
     fn spectrum_after_a_retrace() -> Spectrum {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[DI], HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[DI], HALT));
         assert_eq!(spectrum.run(2, 4 * SPECTRUM_FRAME_TICKS, None).frames, 0);
         assert_eq!(spectrum.run(2, 4 * SPECTRUM_FRAME_TICKS, None).frames, 2);
         spectrum
@@ -1559,7 +1767,7 @@ mod tests {
     #[test]
     fn a_spectrum_stopped_by_its_limit_finishes_the_instruction() {
         let program = [LD_BC, 0x34, 0x12, EX_SP_IX[0], EX_SP_IX[1]];
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         let nothing = spectrum.run(1, 0, None);
         assert_eq!(
             (nothing.ticks, nothing.frames, nothing.settled),
@@ -1611,7 +1819,7 @@ mod tests {
     #[test]
     fn a_spectrum_stopped_by_its_limit_waits_out_the_ula() {
         let program = [DI, LD_A, 0x40, LD_I_A[0], LD_I_A[1], INC_BC, JR, 0xFD];
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         for _setting_up in 0..3 {
             spectrum.run(1, 1, None);
         }
@@ -1643,7 +1851,7 @@ mod tests {
 
     #[test]
     fn a_spectrum_caught_in_a_chain_of_prefixes_ends_unsettled() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[], PREFIX_DD));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[], PREFIX_DD));
         assert!(!spectrum.run(1, 1, None).settled);
     }
 
@@ -1652,7 +1860,7 @@ mod tests {
     #[test]
     fn a_spectrum_steps_an_instruction_at_a_time() {
         let program = [LD_BC, 0x34, 0x12, EX_SP_IX[0], EX_SP_IX[1], NOP];
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         let steps: Vec<(u64, u32, bool)> = (0..3)
             .map(|_| {
                 let step = spectrum.step(1);
@@ -1687,8 +1895,8 @@ mod tests {
     #[test]
     fn a_step_of_several_instructions_is_those_steps_one_at_a_time() {
         let program = [DI, LD_A, 0x40, LD_I_A[0], LD_I_A[1], INC_BC, JR, 0xFD];
-        let mut whole = Spectrum::new(forty_eight_k(), rom(&program, HALT));
-        let mut split = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut whole = spectrum_48k(forty_eight_k(), rom(&program, HALT));
+        let mut split = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         for instructions in [1, 7, 1000, 25_000] {
             let at_once = whole.step(instructions);
             let (mut ticks, mut frames) = (0, 0);
@@ -1707,7 +1915,7 @@ mod tests {
     // a normal M1 (fetch) cycle" (UM0080, HALT Exit): a NOP's four T-states.
     #[test]
     fn a_halted_processor_steps_by_the_fetches_it_idles_on() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[DI, HALT], NOP));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[DI, HALT], NOP));
         spectrum.step(2);
         assert!(spectrum.machine().cpu.halted);
         let halted_at = spectrum.machine().cpu.pc;
@@ -1733,7 +1941,7 @@ mod tests {
             first_value: 0,
             last_value: 0xFF,
             changes: false,
-            memory: ANY_MEMORY,
+            located: false,
             when: NO_GUARD,
             list: UNTIL,
             captures: false,
@@ -1742,7 +1950,7 @@ mod tests {
             // SAFETY: all-zero bytes are a value of every field of a match.
             let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 16];
             let mut watch = Watch::new(&elsewhere, &mut matches, &mut [], &mut [], 1, 0);
-            let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[DI, NOP, HALT], NOP));
+            let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[DI, NOP, HALT], NOP));
             let run = spectrum.run(2, 4 * SPECTRUM_FRAME_TICKS, watched.then_some(&mut watch));
             assert_eq!((run.ticks, run.frames, run.settled), (12, 0, true));
             assert!(spectrum.machine().cpu.halted_for_good());
@@ -1757,7 +1965,7 @@ mod tests {
         );
         assert!(cpc.machine().cpu.halted_for_good());
         let program = [IM_1[0], IM_1[1], EI, HALT];
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, NOP));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, NOP));
         assert_eq!(spectrum.run(2, 4 * SPECTRUM_FRAME_TICKS, None).frames, 2);
     }
 
@@ -1770,7 +1978,7 @@ mod tests {
     #[test]
     fn a_step_answers_an_interrupt_taken_at_its_end() {
         let program = [IM_1[0], IM_1[1], EI, JR, 0xFE];
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         spectrum.step(2);
         let mut ticks = 0;
         while ticks < 2 * SPECTRUM_FRAME_TICKS {
@@ -1787,7 +1995,7 @@ mod tests {
 
     #[test]
     fn a_step_caught_in_a_chain_of_prefixes_stops_unsettled() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[], PREFIX_DD));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[], PREFIX_DD));
         assert!(!spectrum.step(3).settled);
         let (mut cpc, _) = cpc_past_the_standard_screen(&[], PREFIX_DD);
         assert!(!cpc.step(3).settled);
@@ -1814,7 +2022,7 @@ mod tests {
                 first_value: 0,
                 last_value: 0xFF,
                 changes: false,
-                memory: ANY_MEMORY,
+                located: false,
                 when: NO_GUARD,
                 list: GATHER,
                 captures: false,
@@ -1859,14 +2067,14 @@ mod tests {
             first_value: 0,
             last_value: 0xFF,
             changes: false,
-            memory: ANY_MEMORY,
+            located: false,
             when: NO_GUARD,
             list: GATHER,
             captures: false,
         }];
         // SAFETY: all-zero bytes are a value of every field of a match.
         let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 100_000];
-        let mut finding = Spectrum::new(forty_eight_k(), rom(&program, LD_AT_HL_A));
+        let mut finding = spectrum_48k(forty_eight_k(), rom(&program, LD_AT_HL_A));
         let mut watch = Watch::new(&writes, &mut matches, &mut [], &mut [], u32::MAX, 0);
         finding.run(2, 4 * SPECTRUM_FRAME_TICKS, Some(&mut watch));
         let count = watch.seen().match_count as usize;
@@ -1875,7 +2083,7 @@ mod tests {
             .position(|seen| seen.address != 0x9000)
             .expect("an interrupt's push");
         assert!(followed > 0 && matches[followed + 1].response);
-        let mut filling = Spectrum::new(forty_eight_k(), rom(&program, LD_AT_HL_A));
+        let mut filling = spectrum_48k(forty_eight_k(), rom(&program, LD_AT_HL_A));
         let mut watch = Watch::new(&writes, &mut matches, &mut [], &mut [], followed as u32, 0);
         let run = filling.run(2, 4 * SPECTRUM_FRAME_TICKS, Some(&mut watch));
         let seen = *watch.seen();
@@ -1895,7 +2103,7 @@ mod tests {
             .into_iter()
             .chain([LD_HL, 0x34, 0x12, DI, HALT])
             .collect::<Vec<_>>();
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&program, HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&program, HALT));
         let everywhere = [Condition {
             kind: EXECUTE,
             first: 0,
@@ -1904,12 +2112,12 @@ mod tests {
             first_value: 0,
             last_value: 0xFF,
             changes: false,
-            memory: ANY_MEMORY,
+            located: false,
             when: NO_GUARD,
             list: COUNT,
             captures: false,
         }];
-        let mut counts = vec![0; KINDS.len() * SPECTRUM_LOCATIONS as usize];
+        let mut counts = vec![0; KINDS.len() * SPECTRUM_48K_LOCATIONS as usize];
         // SAFETY: all-zero bytes are a value of every field of a place.
         let mut places = vec![unsafe { std::mem::zeroed::<Place>() }; 3];
         let mut watch = Watch::new(&everywhere, &mut [], &mut counts, &mut places, 0, u32::MAX);
@@ -2018,6 +2226,7 @@ mod tests {
     const JP: u8 = 0xC3;
     const LD_A_FROM: u8 = 0x3A;
     const LD_A_TO: u8 = 0x32;
+    const LD_B: u8 = 0x06;
     const LD_SP: u8 = 0x31;
     const OUT_C_A: [u8; 2] = [0xED, 0x79];
     const OUT_N_A: u8 = 0xD3;
@@ -2080,16 +2289,35 @@ mod tests {
         (program, looped)
     }
 
-    // Borders, the screen in contended memory, every quarter of memory, and
-    // the ULA's port read.
+    // The border set, every quarter reached, the keyboard read, and on a +2
+    // the sound chip's register selected before it is read and written, then
+    // one selected anew, and bank 0 and ROM 0 paged in, which on a 48K reach
+    // nothing, the read taking the floating bus. Then round again.
     fn spectrum_workload() -> Vec<u8> {
         let mut program = vec![DI, LD_SP, 0x00, 0xFF];
+        let looped = program.len();
         program.extend([LD_A, 0x07, OUT_N_A, 0xFE]);
         every_quarter(&mut program);
         program.extend([IN_A_N, 0xFE]);
-        let back = 4 - i64::try_from(program.len() + 2).unwrap();
+        program.extend([LD_BC, 0xFD, 0xFF]);
+        program.extend(IN_A_C);
+        program.extend([LD_B, 0xBF]);
+        program.extend(OUT_C_A);
+        program.extend([LD_B, 0xFF, LD_A, 0x0E]);
+        program.extend(OUT_C_A);
+        program.extend([LD_B, 0x7F, LD_A, 0x00]);
+        program.extend(OUT_C_A);
+        let back = i64::try_from(looped).unwrap() - i64::try_from(program.len() + 2).unwrap();
         program.extend([JR, back as u8]);
         program
+    }
+
+    // A +2 whose two ROMs both begin with the program, so that it runs on
+    // whichever is paged in.
+    fn plus2(rom: Box<[u8; SPECTRUM_48K_ROM_SIZE as usize]>) -> Spectrum {
+        let both = [&rom[..], &rom[..]].concat().into_boxed_slice();
+        let ram = vec![0; SPECTRUM_RAM_128K as usize].into_boxed_slice();
+        Spectrum::new(SPECTRUM_PLUS2, ram, both)
     }
 
     // A disc of one formatted track, so that the controller's execution
@@ -2197,7 +2425,7 @@ mod tests {
         // SAFETY: the medium stands beside the machine, which is not running.
         let capacity = unsafe { (*disc.floppy.as_ptr()).image_capacity };
         assert_eq!(capacity, one_track_image(0xE5).len() + FORMAT_ROOM);
-        let mut spectrum = Spectrum::new(
+        let mut spectrum = spectrum_48k(
             vec![0; SPECTRUM_RAM_48K as usize].into_boxed_slice(),
             rom(&spectrum_workload(), HALT),
         );
@@ -2264,7 +2492,7 @@ mod tests {
         assert_eq!(cpc.machine().drives[0].floppy, kept.floppy.as_ptr());
         assert_eq!(held(&cpc), as_kept);
         cpc.run(2, 4 * CPC_STANDARD_FRAME_TICKS, None);
-        let mut spectrum = Spectrum::new(
+        let mut spectrum = spectrum_48k(
             vec![0; SPECTRUM_RAM_48K as usize].into_boxed_slice(),
             rom(&spectrum_workload(), HALT),
         );
@@ -2323,27 +2551,36 @@ mod tests {
     // room for: matches past it are counted and never kept, or kept round
     // and round where the last are gathered, and places past it counted and
     // never kept. Each match gathered captures spans that fill a capture: one
-    // ending at &FFFF, and one each where SP and PC point, which may run on
-    // past it, wrapping to &0000. Every other run gathers the last and counts
-    // by pc. The room is on the heap, where AddressSanitizer sees past its
-    // end. A count past a kind's locations would land in the next kind's
-    // counts, where it sees nothing amiss, so each kind is given room for
-    // twice the machine's locations, and the second half is to stay zero. A
-    // count of the writes that change what they reach has the run read what a
-    // write can change before each tick and, where the watch sees the tick,
-    // after it, so that AddressSanitizer checks those reads too. Each condition
-    // gathered is guarded by the last bytes below &10000, any bytes at all, so
-    // that it matches as unguarded and the sanitizers check the guard's reads
-    // to the end of its arrays.
+    // ending at &FFFF, one each where SP and PC point, which may run on past
+    // it, wrapping to &0000, and one ending at the last location the machine
+    // has, the end of its last ROM. Every other run gathers the last and counts by pc. The room
+    // is on the heap, where AddressSanitizer sees past its end. A count past
+    // a kind's locations would land in the next kind's counts, where it sees
+    // nothing amiss, so each kind is given room for twice the machine's
+    // locations, and the second half is to stay zero. A count of the writes
+    // that change what they reach has the run read what a write can change
+    // before each tick and, where the watch sees the tick, after it, so that
+    // AddressSanitizer checks those reads too. Each instruction and access to
+    // memory is watched by address and by location, over every location the
+    // machine has. Each condition gathered is guarded by the last bytes below
+    // &10000, or by location by the RAM's last, any bytes at all, so that it
+    // matches as unguarded and the sanitizers check the guard's reads to the
+    // end of its arrays.
     fn watching_everything(
         last: bool,
         locations: u32,
+        ram_size: u32,
         run: impl FnOnce(Option<&mut Watch>) -> Run,
     ) -> bool {
         let any_last_bytes = Guard {
-            address: (0x10000 - GUARD_BYTES) as u16,
+            first: 0x10000 - GUARD_BYTES,
             length: GUARD_BYTES as u8,
             ..NO_GUARD
+        };
+        let any_last_bytes_of_the_ram = Guard {
+            first: ram_size - GUARD_BYTES,
+            located: true,
+            ..any_last_bytes
         };
         let every = |kind, list| Condition {
             kind,
@@ -2353,7 +2590,7 @@ mod tests {
             first_value: 0,
             last_value: 0xFF,
             changes: false,
-            memory: ANY_MEMORY,
+            located: false,
             when: if list == GATHER {
                 any_last_bytes
             } else {
@@ -2362,6 +2599,16 @@ mod tests {
             list,
             captures: list == GATHER,
         };
+        let located = |kind, list| Condition {
+            last: locations - 1,
+            located: true,
+            when: if list == GATHER {
+                any_last_bytes_of_the_ram
+            } else {
+                NO_GUARD
+            },
+            ..every(kind, list)
+        };
         let conditions: Vec<Condition> = [GATHER, COUNT]
             .into_iter()
             .flat_map(|list| KINDS.map(|kind| every(kind, list)))
@@ -2369,6 +2616,11 @@ mod tests {
                 changes: true,
                 ..every(WRITE, COUNT)
             }])
+            .chain(
+                [GATHER, COUNT]
+                    .into_iter()
+                    .flat_map(|list| [EXECUTE, READ, WRITE].map(|kind| located(kind, list))),
+            )
             .collect();
         // SAFETY: all-zero bytes are a value of every field of a match.
         let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 4];
@@ -2383,17 +2635,23 @@ mod tests {
         let spans = [
             Span {
                 start: START_ADDRESS,
-                address: (0x10000 - 2 * u32::from(quarter)) as u16,
-                length: 2 * quarter,
+                first: 0x10000 - u32::from(quarter),
+                length: quarter,
             },
             Span {
                 start: START_SP,
-                address: 0,
+                first: 0,
                 length: quarter,
             },
             Span {
                 start: START_PC,
-                address: 0,
+                first: 0,
+                length: quarter,
+            },
+            Span {
+                start: START_LOCATION,
+                first: u32::try_from(locations).expect("a few million locations at most")
+                    - u32::from(quarter),
                 length: quarter,
             },
         ];
@@ -2437,7 +2695,8 @@ mod tests {
             *cpc.machine_mut() = written;
             cpc.remap();
             watched += 1;
-            if watching_everything(watched % 2 == 0, cpc.locations(), |watch| {
+            let (locations, ram_size) = (cpc.locations(), cpc.ram().len() as u32);
+            if watching_everything(watched % 2 == 0, locations, ram_size, |watch| {
                 cpc.run(u32::MAX, CPC_STANDARD_FRAME_TICKS / 2, watch)
             }) {
                 overflowed += 1;
@@ -2498,9 +2757,16 @@ mod tests {
     #[test]
     #[ignore = "under the sanitizers: make test-sanitized"]
     fn nothing_the_check_lets_through_runs_out_of_bounds_on_a_spectrum() {
-        for size in [SPECTRUM_RAM_16K, SPECTRUM_RAM_48K] {
-            let ram = vec![0; size as usize].into_boxed_slice();
-            let mut spectrum = Spectrum::new(ram, rom(&spectrum_workload(), HALT));
+        let sixteen_k = vec![0; SPECTRUM_RAM_16K as usize].into_boxed_slice();
+        for (size, mut spectrum) in [
+            (16, spectrum_48k(sixteen_k, rom(&spectrum_workload(), HALT))),
+            (
+                48,
+                spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT)),
+            ),
+            (128, plus2(rom(&spectrum_workload(), HALT))),
+        ] {
+            let locations = spectrum.locations();
             spectrum.run(2, 4 * SPECTRUM_FRAME_TICKS, None);
             spectrum.run(u32::MAX, SPECTRUM_FRAME_TICKS * 3 / 4, None);
             // SAFETY: as in sweep.
@@ -2517,7 +2783,8 @@ mod tests {
                 *spectrum.machine_mut() = written;
                 spectrum.seek();
                 watched += 1;
-                if watching_everything(watched % 2 == 0, SPECTRUM_LOCATIONS, |watch| {
+                let ram_size = spectrum.ram().len() as u32;
+                if watching_everything(watched % 2 == 0, locations, ram_size, |watch| {
                     spectrum.run(u32::MAX, SPECTRUM_FRAME_TICKS / 2, watch)
                 }) {
                     overflowed += 1;
@@ -2609,7 +2876,7 @@ mod tests {
 
     #[test]
     fn the_check_holds_a_spectrum_to_every_bound_the_core_trusts() {
-        let spectrum = Spectrum::new(forty_eight_k(), rom(&[], HALT));
+        let spectrum = spectrum_48k(forty_eight_k(), rom(&[], HALT));
         let check = |change: &dyn Fn(&mut spectrum_t)| {
             // SAFETY: as for a CPC.
             let mut written = unsafe { std::ptr::read(spectrum.machine()) };
@@ -2636,10 +2903,36 @@ mod tests {
                 &|spectrum: &mut spectrum_t| spectrum.pins |= u64::from(Z80_WAIT),
                 "pins",
             ),
+            (
+                &|spectrum: &mut spectrum_t| spectrum.model = SPECTRUM_PLUS2,
+                "model",
+            ),
+            (
+                &|spectrum: &mut spectrum_t| spectrum.bank_register = SPECTRUM_BANK_ROM as u8,
+                "bank_register",
+            ),
+            (
+                &|spectrum: &mut spectrum_t| spectrum.latching_bank_register = true,
+                "latching_bank_register",
+            ),
+            (
+                &|spectrum: &mut spectrum_t| spectrum.ula.frame.ticks_per_frame = 0,
+                "ula.frame",
+            ),
+            (
+                &|spectrum: &mut spectrum_t| spectrum.psg.selected = 16,
+                "psg.selected",
+            ),
         ] {
             let problem = check(change).unwrap_err();
             assert!(problem.starts_with(field), "{problem}");
         }
+        assert_eq!(check(&|spectrum| spectrum.psg.selected = 15), Ok(()));
+        let plus2 = plus2(rom(&[], HALT));
+        // SAFETY: as for a CPC.
+        let mut written = unsafe { std::ptr::read(plus2.machine()) };
+        written.bank_register = 0x3F;
+        assert_eq!(plus2.check(&written), Ok(()));
     }
 
     #[test]
@@ -2651,7 +2944,7 @@ mod tests {
         }
         for size in [SPECTRUM_RAM_16K, SPECTRUM_RAM_48K] {
             let ram = vec![0; size as usize].into_boxed_slice();
-            let spectrum = Spectrum::new(ram, rom(&[], HALT));
+            let spectrum = spectrum_48k(ram, rom(&[], HALT));
             assert_eq!(spectrum.machine().ram_size, size);
             assert_eq!(spectrum.machine().ram, spectrum.ram.as_ptr().cast());
         }
@@ -2681,7 +2974,7 @@ mod tests {
             );
         }
         let sixteen_k = vec![0; SPECTRUM_RAM_16K as usize].into_boxed_slice();
-        let mut spectrum = Spectrum::new(sixteen_k, rom(&[DI], HALT));
+        let mut spectrum = spectrum_48k(sixteen_k, rom(&[DI], HALT));
         let standing = spectrum.machine().cpu;
         for (sp, called) in [
             (0x4002, true),
@@ -2709,7 +3002,7 @@ mod tests {
             first_value: 0,
             last_value: 0xFF,
             changes: false,
-            memory: ANY_MEMORY,
+            located: false,
             when: NO_GUARD,
             list: COUNT,
             captures: false,
@@ -2728,7 +3021,7 @@ mod tests {
     #[should_panic(expected = "64 conditions at most")]
     fn a_watch_refuses_more_conditions_than_a_match_has_bits_for() {
         let conditions = [counting_everything()[0]; 65];
-        let mut counts = vec![0; KINDS.len() * SPECTRUM_LOCATIONS as usize];
+        let mut counts = vec![0; KINDS.len() * SPECTRUM_48K_LOCATIONS as usize];
         Watch::new(&conditions, &mut [], &mut counts, &mut [], 1, 1);
     }
 
@@ -2742,14 +3035,14 @@ mod tests {
             },
             ..counting_everything()[0]
         }];
-        let mut counts = vec![0; KINDS.len() * SPECTRUM_LOCATIONS as usize];
+        let mut counts = vec![0; KINDS.len() * SPECTRUM_48K_LOCATIONS as usize];
         Watch::new(&conditions, &mut [], &mut counts, &mut [], 1, 1);
     }
 
     #[test]
     #[should_panic(expected = "room for captures where a condition captures")]
     fn a_watch_that_captures_refuses_to_run_without_room_for_captures() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&[], HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&[], HALT));
         // SAFETY: all-zero bytes are a value of every field of a match.
         let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 4];
         let conditions = capturing_everything();
@@ -2779,9 +3072,9 @@ mod tests {
 
     #[test]
     fn a_watch_takes_spans_that_fill_a_capture() {
-        let halves = [0x0000, 0x0040].map(|address| Span {
+        let halves = [0x0000, 0x0040].map(|first| Span {
             start: START_ADDRESS,
-            address,
+            first,
             length: 0x20,
         });
         capturing_spans(&halves);
@@ -2792,7 +3085,7 @@ mod tests {
     fn a_watch_refuses_spans_a_capture_cannot_hold() {
         capturing_spans(&[Span {
             start: START_ADDRESS,
-            address: 0,
+            first: 0,
             length: 65,
         }]);
     }
@@ -2803,7 +3096,7 @@ mod tests {
     fn a_watch_refuses_spans_whose_sum_wraps_in_16_bits() {
         let spans = [0xFFFF, 0x41].map(|length| Span {
             start: START_ADDRESS,
-            address: 0,
+            first: 0,
             length,
         });
         capturing_spans(&spans);
@@ -2814,7 +3107,7 @@ mod tests {
     fn a_watch_refuses_a_span_past_ffff() {
         capturing_spans(&[Span {
             start: START_ADDRESS,
-            address: 0xFFF0,
+            first: 0xFFF0,
             length: 0x11,
         }]);
     }
@@ -2823,9 +3116,155 @@ mod tests {
     fn a_watch_takes_a_span_at_a_register_running_past_ffff() {
         capturing_spans(&[START_SP, START_PC].map(|start| Span {
             start,
-            address: 0xFFF0,
+            first: 0xFFF0,
             length: 0x11,
         }));
+    }
+
+    // Whether a run refuses a watch that guards or captures two bytes at
+    // locations: a guard at `guarded`, and a span at each of `spanned`.
+    fn refuses_located(
+        run: impl FnOnce(&mut Watch),
+        guarded: Option<u32>,
+        spanned: &[u32],
+    ) -> bool {
+        let when = guarded.map_or(NO_GUARD, |first| Guard {
+            first,
+            located: true,
+            length: 2,
+            ..NO_GUARD
+        });
+        let conditions = [Condition {
+            when,
+            ..capturing_everything()[0]
+        }];
+        let spans: Vec<Span> = spanned
+            .iter()
+            .map(|&first| Span {
+                start: START_LOCATION,
+                first,
+                length: 2,
+            })
+            .collect();
+        // SAFETY: as above, and as for a capture.
+        let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 1];
+        let mut captures = vec![unsafe { std::mem::zeroed::<Capture>() }; 1];
+        let mut watch = Watch::new(&conditions, &mut matches, &mut [], &mut [], 1, 0);
+        watch.capture(&mut captures, &spans);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut watch))).is_err()
+    }
+
+    // A guard or a span at a location reads bytes the machine is to hold,
+    // which the bridge reads unchecked: none past the RAM, none in a socket
+    // with no ROM fitted, none past a Spectrum's ROM, and none past a 16K's
+    // RAM, which mcp_spectrum_locate numbers as though 48K were fitted; and
+    // none at a location so high that two bytes on would wrap past 0.
+    #[test]
+    fn a_run_refuses_a_guard_or_a_span_at_bytes_the_machine_does_not_hold() {
+        let on_a_cpc = |guarded: Option<u32>, spanned: &[u32]| {
+            let mut cpc = Cpc::new(sixty_four_k(), rom(&[], HALT), 0);
+            cpc.set_upper_rom(0, rom(&[], HALT));
+            refuses_located(
+                |watch| {
+                    cpc.run(1, 100, Some(watch));
+                },
+                guarded,
+                spanned,
+            )
+        };
+        let upper_rom = |number: u32| FIRST_ROM_LOCATION + (1 + number) * ROM_BYTES;
+        assert!(!on_a_cpc(Some(0xFFFE), &[upper_rom(0) + 0x3FFE]));
+        assert!(on_a_cpc(Some(0xFFFF), &[]));
+        assert!(on_a_cpc(None, &[upper_rom(7)]));
+        assert!(on_a_cpc(None, &[upper_rom(0) + 0x3FFF]));
+        assert!(on_a_cpc(Some(u32::MAX - 1), &[]));
+        let on_a_spectrum = |ram: Box<[u8]>, guarded: Option<u32>, spanned: &[u32]| {
+            let mut spectrum = spectrum_48k(ram, rom(&[], HALT));
+            refuses_located(
+                |watch| {
+                    spectrum.run(1, 100, Some(watch));
+                },
+                guarded,
+                spanned,
+            )
+        };
+        let sixteen_k = || vec![0; SPECTRUM_RAM_16K as usize].into_boxed_slice();
+        assert!(!on_a_spectrum(
+            sixteen_k(),
+            Some(0x3FFE),
+            &[FIRST_ROM_LOCATION + 0x3FFE]
+        ));
+        assert!(on_a_spectrum(sixteen_k(), Some(0x3FFF), &[]));
+        assert!(!on_a_spectrum(forty_eight_k(), Some(0xBFFE), &[]));
+        assert!(on_a_spectrum(
+            forty_eight_k(),
+            None,
+            &[FIRST_ROM_LOCATION + 0x3FFF]
+        ));
+        let mut plus2 = plus2(rom(&[], HALT));
+        assert!(!refuses_located(
+            |watch| {
+                plus2.run(1, 100, Some(watch));
+            },
+            Some(0x1FFFE),
+            &[FIRST_ROM_LOCATION + 0x7FFE]
+        ));
+    }
+
+    // Rust reads a machine's memories where the bridge does, to both ends of
+    // each: the RAM, the lower ROM and each upper ROM fitted, and a +2's two
+    // ROMs, which stand one after the other in its 32K, each end of each
+    // marked with a value of its own.
+    #[test]
+    fn memory_from_holds_what_the_bridge_reads_at_each_location() {
+        let marked = |memory: &mut [u8], mark: u8| {
+            memory[0] = mark;
+            *memory.last_mut().expect("a byte") = !mark;
+        };
+        let mut ram = vec![0; 0x20000].into_boxed_slice();
+        marked(&mut ram, 0x12);
+        let mut lower = rom(&[0x34], HALT);
+        lower[0x3FFF] = !0x34;
+        let mut cpc = Cpc::new(ram, lower, 0);
+        for (number, mark) in [(0, 0x56), (7, 0x78)] {
+            let mut upper = rom(&[mark], HALT);
+            upper[0x3FFF] = !mark;
+            cpc.set_upper_rom(number, upper);
+        }
+        let mut plus2_ram = vec![0; SPECTRUM_RAM_128K as usize].into_boxed_slice();
+        marked(&mut plus2_ram, 0x9A);
+        let mut plus2_rom = vec![0; SPECTRUM_PLUS2_ROM_SIZE as usize].into_boxed_slice();
+        marked(&mut plus2_rom[..0x4000], 0xBC);
+        marked(&mut plus2_rom[0x4000..], 0xDE);
+        let spectrum = Spectrum::new(SPECTRUM_PLUS2, plus2_ram, plus2_rom);
+        let rom_at = |number: u32| FIRST_ROM_LOCATION + number * ROM_BYTES;
+        let mut memories = vec![(0, 0x20000, 0x12), (rom_at(0), ROM_BYTES, 0x34)];
+        memories.extend([(rom_at(1), ROM_BYTES, 0x56), (rom_at(8), ROM_BYTES, 0x78)]);
+        for (first, size, mark) in memories {
+            let held = cpc.memory_from(first).expect("a memory");
+            assert_eq!((held.len() as u32, held[0]), (size, mark));
+            for location in [first, first + size - 1] {
+                let byte = cpc.memory_from(location).expect("a memory")[0];
+                assert_eq!(cpc.peek_location(location), byte, "{location:#X}");
+            }
+            assert_eq!(cpc.peek_location(first + size - 1), !mark);
+        }
+        for unheld in [rom_at(2), rom_at(7), rom_at(9), rom_at(257)] {
+            assert!(cpc.memory_from(unheld).is_none(), "{unheld:#X}");
+        }
+        for (first, size, mark) in [
+            (0, SPECTRUM_RAM_128K, 0x9A),
+            (rom_at(0), ROM_BYTES, 0xBC),
+            (rom_at(1), ROM_BYTES, 0xDE),
+        ] {
+            let held = spectrum.memory_from(first).expect("a memory");
+            assert_eq!((held.len() as u32, held[0]), (size, mark));
+            assert_eq!(spectrum.peek_location(first), mark);
+            assert_eq!(spectrum.peek_location(first + size - 1), !mark);
+        }
+        for unheld in [rom_at(2), rom_at(3)] {
+            assert!(spectrum.memory_from(unheld).is_none(), "{unheld:#X}");
+        }
     }
 
     #[test]
@@ -2837,7 +3276,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a count of zero for every kind and every location")]
     fn a_watch_that_counts_refuses_counts_already_begun() {
-        let mut counts = vec![0; KINDS.len() * SPECTRUM_LOCATIONS as usize];
+        let mut counts = vec![0; KINDS.len() * SPECTRUM_48K_LOCATIONS as usize];
         counts[0x38] = 1;
         Watch::new(&counting_everything(), &mut [], &mut counts, &mut [], 1, 1);
     }
@@ -2847,7 +3286,7 @@ mod tests {
     fn a_cpc_refuses_counts_for_fewer_locations_than_it_has() {
         let mut cpc = Cpc::new(sixty_four_k(), rom(&[], HALT), 0);
         let counting = counting_everything();
-        let mut counts = vec![0; KINDS.len() * SPECTRUM_LOCATIONS as usize];
+        let mut counts = vec![0; KINDS.len() * SPECTRUM_48K_LOCATIONS as usize];
         let mut watch = Watch::new(&counting, &mut [], &mut counts, &mut [], 1, 1);
         cpc.run(1, 100, Some(&mut watch));
     }
@@ -2873,15 +3312,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a Spectrum takes 16K or 48K of RAM")]
+    #[should_panic(expected = "takes [16384, 49152] bytes of RAM, not 32768")]
     fn a_spectrum_refuses_ram_its_board_cannot_take() {
-        Spectrum::new(vec![0; 0x8000].into_boxed_slice(), rom(&[], HALT));
+        spectrum_48k(vec![0; 0x8000].into_boxed_slice(), rom(&[], HALT));
     }
 
     // Every pointer the headers hold, and how a machine read from a state file
     // comes by it, since the file holds none. A pointer the core gains fails
     // this until a state file comes by it too.
-    const POINTED_AGAIN: [&str; 18] = [
+    const POINTED_AGAIN: [&str; 20] = [
         // The machine's own, as it was built: cpc_tick points the 6845 at its
         // rooms on every tick, and the chip points a room at them before it
         // takes the room back.
@@ -2903,10 +3342,13 @@ mod tests {
         "spectrum_t.tape",
         "upd765_t.drive",
         // Set as the medium is made again: Disc::checked, and tzx_open and
-        // tape_insert in Tape::open.
+        // tape_insert in Tape::open, the reader's question about 48K mode
+        // and what it is put about, from the machine the tape is opened for.
         "floppy_t.image",
         "tape_t.reader",
         "tape_t.source",
+        "tzx_machine.asked",
+        "tzx_machine.in_48k_mode",
         "tzx_t.image",
     ];
 
@@ -2985,7 +3427,7 @@ mod tests {
 
     // A CPC's reel follows its motor line 50ms late, from rest when a tape
     // goes in (colophon-emulator's cpc.c, REEL_LAG_TICKS, at ddf77d2).
-    const CPC_REEL_LAG_TICKS: u64 = 50 * CPC_TICKS_PER_MILLISECOND as u64;
+    const CPC_REEL_LAG_TICKS: u64 = 50 * CPC_CLOCK_HERTZ as u64 / 1000;
 
     // Turns a CPC's cassette motor on, bit 4 of port C, once the PPI's mode
     // word &82 has made port C an output ("8255 PPI", Kevin Thacker's
@@ -3054,7 +3496,7 @@ mod tests {
     // tape.
     #[test]
     fn a_spectrum_read_from_its_state_file_finds_its_tape_where_it_had_played_to() {
-        let build = || Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+        let build = || spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
         let tape = [3, 0, 0xFF, 0x01, 0xFE];
         let mut kept = build();
         kept.insert_tape(&tape).unwrap();
@@ -3092,13 +3534,13 @@ mod tests {
     // refused, and so is an image longer than a tape given.
     #[test]
     fn a_tape_read_from_a_state_file_is_played_to_where_it_stood() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
         spectrum.insert_tape(&[3, 0, 0xFF, 0x01, 0xFE]).unwrap();
         let leader_tape = leader_ticks(spectrum.tape.as_ref());
         let ticks = spectrum.run(u32::MAX, leader_tape + 140_000, None).ticks;
         let (fields, bytes) = through_a_file(spectrum.state().filed());
         let load = |fields: &Map<String, Value>, ticks: u64| {
-            let mut read = Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+            let mut read = spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
             read.state_file_load(fields, ticks, &mut Buffers::new(&bytes))
         };
         let refused = |pulses: u64| {
@@ -3130,11 +3572,11 @@ mod tests {
     // its ULA where the frame tick the file gives says, as set does.
     #[test]
     fn a_spectrum_read_from_a_state_file_stands_its_ula_at_its_frame_tick() {
-        let mut spectrum = Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+        let mut spectrum = spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
         let ticks = spectrum.run(u32::MAX, 140_000, None).ticks;
         let (mut fields, bytes) = through_a_file(spectrum.state().filed());
         fields["spectrum_t"]["ula"]["frame_tick"] = Value::from(1234);
-        let mut read = Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+        let mut read = spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
         read.state_file_load(&fields, ticks, &mut Buffers::new(&bytes))
             .unwrap();
         let path = fields::parse("ula.frame_tick").unwrap();
@@ -3160,7 +3602,7 @@ mod tests {
     fn a_tape_read_from_a_state_file_is_found_past_where_it_stopped() {
         let block = [0x10, 0, 0, 3, 0, 0xFF, 0x01, 0xFE];
         let tape = [&b"ZXTape!\x1A\x01\x14"[..], &block, &[0x20, 0, 0], &block].concat();
-        let build = || Spectrum::new(forty_eight_k(), rom(&spectrum_workload(), HALT));
+        let build = || spectrum_48k(forty_eight_k(), rom(&spectrum_workload(), HALT));
         let mut kept = build();
         kept.insert_tape(&tape).unwrap();
         // SAFETY: only the address is taken, of a deck the machine holds

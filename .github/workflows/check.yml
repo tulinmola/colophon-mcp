@@ -14,11 +14,11 @@ jobs:
     steps:
       # The machine is the sibling repository, so the two are laid out as
       # they are on a working copy.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: colophon-mcp
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: tulinmola/colophon-emulator
           path: colophon-emulator
@@ -38,7 +38,7 @@ jobs:
       - run: make test-firmware
 
       # The Inspector is a client this repository did not write.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -61,11 +61,11 @@ jobs:
         shell: bash
         working-directory: colophon-mcp
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           path: colophon-mcp
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           repository: tulinmola/colophon-emulator
           path: colophon-emulator

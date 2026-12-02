@@ -27,12 +27,12 @@ use crate::emulator::z80_t;
 use crate::fields::{self, Fields, Segment, hexadecimal_number};
 use crate::keys::Key;
 use crate::machine::{
-    ANY_MEMORY, CAPTURED_BYTES, COUNT, CRTC, Capture, Condition, EXECUTE, FIRST_ROM_LOCATION,
-    GATHER, GUARD_BYTES, Guard, IN, Kind, List, Match, Memory, NO_GUARD, OUT, PSG, Place, RAM,
-    READ, ROM, ROM_BYTES, Run, START_ADDRESS, START_PC, START_SP, Span, Start, UNTIL, WRITE,
+    CAPTURED_BYTES, COUNT, CRTC, Capture, Condition, EXECUTE, FIRST_ROM_LOCATION, GATHER,
+    GUARD_BYTES, Guard, IN, Kind, List, Match, NO_GUARD, OUT, PSG, Place, READ, ROM_BYTES, Run,
+    START_ADDRESS, START_LOCATION, START_PC, START_SP, Span, Start, UNTIL, WRITE,
 };
 use crate::machines::{
-    self, Built, DISCS, Entry, FileRead, MACHINES, Machine, NewFile, Watched, Watching,
+    self, Built, DISCS, Entry, FileRead, MACHINES, Machine, Memory, NewFile, Watched, Watching,
 };
 use crate::picture;
 use crate::screen::{Asked, MOST_HEIGHT, MOST_RASTERS, MOST_WIDTH, Reading};
@@ -58,17 +58,18 @@ static REVISIONS: [ProtocolVersion; 3] = [
 // &15F2, is entered from RST &10 "with A holding the code of the character to
 // be printed", and from OUT-CODE with the digits and report letters, which
 // never pass through RST &10 (The Complete Spectrum ROM Disassembly,
-// https://skoolkid.github.io/rom/).
+// https://skoolkid.github.io/rom/); a +2's 128 BASIC prints through ROM 1's,
+// the 48K BASIC ROM's, as the firmware tier finds.
 const INSTRUCTIONS: &str = "\
-Emulated Z80 machines, Amstrad CPCs (cpc464, cpc664, cpc6128) and the ZX Spectrum 48K (spectrum48), for running, debugging and reverse-engineering the programs they run: run a machine, stop it where a condition matches, read and write its memory and chips, disassemble it, take screenshots, type at it, give it discs, tapes and snapshots, and keep states of it to return to.
+Emulated Z80 machines, Amstrad CPCs (cpc464, cpc664, cpc6128) and ZX Spectrums (spectrum48, spectrumplus2), for running, debugging and reverse-engineering their programs: run a machine, stop it where a condition matches, read and write its memory and chips, disassemble it, take screenshots, type at it, give it discs, tapes and snapshots, and keep states to return to.
 - A machine stands still between requests: only `run`, `step`, `call` and `type` advance it. The same requests on the same files and build give the same answers, so a machine's `journal` lists the requests that reproduce a finding.
-- `address` arguments read and write memory as the processor does, through the banking and the enabled ROMs; `ram` arguments reach a CPC's RAM by its own addresses, whatever is paged in. A 6128's second 64K is &10000 to &1FFFF.
-- On a CPC, to find where a program keeps a value: `state_keep`, run until the value changes, `compare` with the state, then `state_restore` and `run` with `until` `[{\"write\": address}]`, the address as the processor writes it, to stop at the instruction that writes it.
-- A CPC program that asks the firmware's main jumpblock for a key calls KM WAIT CHAR (&BB06), KM READ CHAR (&BB09), KM WAIT KEY (&BB18), KM READ KEY (&BB1B) or KM TEST KEY (&BB1E), or for the joysticks KM GET JOYSTICK (&BB24): `until` `[{\"execute\": address}]` on these stops the run on entry, the caller's return address at `cpu.sp`. A program already waiting made its call before the run, so restore a state from before it. BASIC's INPUT and Ready prompt call none of them.
-- Text printed through a CPC's TXT OUTPUT (&BB5A) has its character in A, and so does a Spectrum's PRINT-A-2 at &15F2, which RST &10 and the ROM's printing of numbers and reports both reach: to read it, `gather` `[{\"execute\": \"&BB5A\", \"capture\": {\"values\": [\"cpu.a\"]}}]`, or `&15F2` on a Spectrum.
-- Paths are on the server's file system; a relative path starts from the server's working directory.";
+- Memory is named by address or by location. An address, `&C123`, reaches what the processor does there now. A location, `\"ram &1C123\"`, is a byte of one of the machine's memories, listed by `machine_open`, whatever is paged in; a RAM holds its banks in order, a cpc6128's block or spectrumplus2's bank n from `ram` n×&4000, and a spectrum48's `ram` at &4000.
+- To find where a program keeps a value: `state_keep`, run until it changes, `compare` with the state, then `state_restore` and `run` with `until` `[{\"write\": location}]`, one `compare` gave, to stop at the instruction that writes it.
+- A CPC program asking the firmware's main jumpblock for a key calls KM WAIT CHAR (&BB06), KM READ CHAR (&BB09), KM WAIT KEY (&BB18), KM READ KEY (&BB1B) or KM TEST KEY (&BB1E), or for the joysticks KM GET JOYSTICK (&BB24): `until` `[{\"execute\": address}]` on these stops the run on entry, the caller's return address at `cpu.sp`. A program already waiting called before the run: restore a state from before it. BASIC's INPUT and Ready prompt call none of them.
+- Text printed through a CPC's TXT OUTPUT (&BB5A) has its character in A, as does a Spectrum's PRINT-A-2, which RST &10 and the ROM's own printing reach: to read it, `gather` `[{\"execute\": \"&BB5A\", \"capture\": {\"values\": [\"cpu.a\"]}}]`, or `\"rom &15F2\"` on a spectrum48 and `\"rom 1 &15F2\"` on a spectrumplus2.
+- Paths are the server's; a relative one starts from its working directory.";
 
-// How far one request may run a machine: half a minute of either machine's time,
+// How far one request may run a machine: half a minute of any machine's time,
 // a minute if its frames never come. 1500 of a CPC's standard frames ran in
 // about 6 seconds where this was written, inside the 60 seconds a client of
 // the protocol's TypeScript SDK waits for an answer by default:
@@ -76,7 +77,7 @@ Emulated Z80 machines, Amstrad CPCs (cpc464, cpc664, cpc6128) and the ZX Spectru
 // https://github.com/modelcontextprotocol/typescript-sdk/blob/v2.3.1/packages/core-internal/src/shared/protocol.ts#L103
 const MOST_FRAMES: u32 = 1500;
 // The longest instruction takes a few microseconds, so these come to under a
-// second of either machine's time.
+// second of any machine's time.
 const MOST_INSTRUCTIONS: u32 = 100_000;
 // 8192 hexadecimal digits, well under the 10000 tokens of an answer at which
 // Claude Code warns: https://code.claude.com/docs/en/mcp
@@ -480,10 +481,6 @@ impl JsonSchema for AddressOrRegisterForms {
     }
 }
 
-fn address_or_register_schema(generator: &mut SchemaGenerator) -> Schema {
-    generator.subschema_for::<AddressOrRegisterForms>()
-}
-
 fn start(value: &Value) -> Result<(Start, u16), String> {
     match REGISTERS
         .iter()
@@ -496,37 +493,221 @@ fn start(value: &Value) -> Result<(Start, u16), String> {
     }
 }
 
-fn start_written(start: Start, address: u16) -> Value {
+// Where a span starts, as the journal writes it.
+fn span_written(machine: &Machine, span: &Span) -> Value {
+    if span.start == START_LOCATION {
+        return json!(location_written(machine, span.first));
+    }
     REGISTERS
         .iter()
-        .find(|(_, register)| *register == start)
+        .find(|(_, register)| *register == span.start)
         .map_or_else(
-            || json!(Hexadecimal::address(address)),
+            || json!(Hexadecimal::address(span.first as u16)),
             |(name, _)| json!(name),
         )
 }
 
-const RAM_ADDRESS_FORMS: &str = "an address in the RAM is a number from 0 to 131071, or \
-                                 hexadecimal from &0000 to &1FFFF, written with &, #, $ or 0x \
-                                 before it";
+const LOCATION_FORMS: &str = "a location is a memory's name and an offset in it, in \
+                              hexadecimal after &, #, $ or 0x, such as \"ram &1C000\"";
 
-fn ram_address_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({
-        "anyOf": [
-            { "type": "integer", "minimum": 0, "maximum": 0x1FFFF },
-            { "type": "string", "pattern": "^(&|#|\\$|0x|0X)[0-9A-Fa-f]{1,5}$" },
-        ]
-    })
+fn location_value() -> Value {
+    json!({ "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9 ]* +(&|#|\\$|0x|0X)[0-9A-Fa-f]{1,6}$" })
 }
 
-// An address counted in the machine's own RAM, which a 6128 has 128K of.
-fn ram_address(value: &Value) -> Result<u32, String> {
+// A location, kept once in a tool's $defs and named from wherever it is
+// taken.
+struct LocationForms;
+
+impl JsonSchema for LocationForms {
+    fn schema_name() -> Cow<'static, str> {
+        "Location".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        Schema::try_from(location_value()).expect("an object is a schema")
+    }
+}
+
+fn location_schema(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<LocationForms>()
+}
+
+// An address or a location, kept once in a tool's $defs and named from
+// wherever it is taken.
+struct AddressOrLocationForms;
+
+impl JsonSchema for AddressOrLocationForms {
+    fn schema_name() -> Cow<'static, str> {
+        "AddressOrLocation".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let mut forms = address_value();
+        forms["anyOf"]
+            .as_array_mut()
+            .expect("the forms of an address")
+            .push(location_value());
+        Schema::try_from(forms).expect("an object is a schema")
+    }
+}
+
+fn address_or_location_schema(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<AddressOrLocationForms>()
+}
+
+// An address, a register that holds one, or a location, kept once in a
+// tool's $defs and named from wherever it is taken.
+struct StartForms;
+
+impl JsonSchema for StartForms {
+    fn schema_name() -> Cow<'static, str> {
+        "AddressRegisterOrLocation".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let mut forms = AddressOrRegisterForms::json_schema(generator).to_value();
+        forms["anyOf"]
+            .as_array_mut()
+            .expect("the forms of an address")
+            .push(location_value());
+        Schema::try_from(forms).expect("an object is a schema")
+    }
+}
+
+fn start_schema(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<StartForms>()
+}
+
+// Whether a value is written as a location: a name, then an offset, a space
+// between them, where an address is a number or a single word.
+fn is_location(value: &Value) -> bool {
     value
-        .as_u64()
-        .or_else(|| hexadecimal_number(value, 5))
-        .and_then(|number| u32::try_from(number).ok())
-        .filter(|address| *address <= 0x1FFFF)
-        .ok_or_else(|| format!("{value} is not an address in the RAM; {RAM_ADDRESS_FORMS}"))
+        .as_str()
+        .is_some_and(|text| text.split_whitespace().nth(1).is_some())
+}
+
+// A byte of a memory, by the memory and the offset in it.
+fn location(machine: &Machine, value: &Value) -> Result<(Memory, u32), String> {
+    let names = || {
+        let names: Vec<String> = machine
+            .memories()
+            .iter()
+            .map(|memory| format!("\"{}\"", memory.name))
+            .collect();
+        names.join(", ")
+    };
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("{value} is not a location; {LOCATION_FORMS}"))?;
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    let offset = words
+        .pop()
+        .filter(|_| !words.is_empty())
+        .ok_or_else(|| format!("{value} is not a location; {LOCATION_FORMS}"))?;
+    let name = words.join(" ");
+    let memory = machine.memory_named(&name).ok_or_else(|| {
+        format!(
+            "{value} names no memory a {} has; its memories are {}",
+            machine.name,
+            names()
+        )
+    })?;
+    let offset = hexadecimal_number(&json!(offset), 6)
+        .and_then(|offset| u32::try_from(offset).ok())
+        .ok_or_else(|| format!("{value} is not a location; {LOCATION_FORMS}"))?;
+    if offset >= memory.size {
+        return Err(format!(
+            "{value} is past {}, the end of {}; give an offset of &{:04X} or below",
+            memory.at(memory.size - 1),
+            memory.name,
+            memory.size - 1
+        ));
+    }
+    Ok((memory, offset))
+}
+
+// A byte of memory as a request names it: by the address the processor
+// reaches it at as the machine stands, or by its location.
+#[derive(Clone, Copy)]
+enum AddressOrLocation {
+    Address(u16),
+    Location(Memory, u32),
+}
+
+fn address_or_location(machine: &Machine, value: &Value) -> Result<AddressOrLocation, String> {
+    if is_location(value) {
+        let (memory, offset) = location(machine, value)?;
+        return Ok(AddressOrLocation::Location(memory, offset));
+    }
+    address(value)
+        .map(AddressOrLocation::Address)
+        .map_err(|problem| format!("{problem}; or {LOCATION_FORMS}"))
+}
+
+// Where a read starts: at an address, where a register points, or at a
+// location.
+#[derive(Clone, Copy)]
+enum Starting {
+    Processor(Start, u16),
+    Location(Memory, u32),
+}
+
+fn starting(machine: &Machine, value: &Value) -> Result<Starting, String> {
+    if is_location(value) {
+        let (memory, offset) = location(machine, value)?;
+        return Ok(Starting::Location(memory, offset));
+    }
+    start(value)
+        .map(|(start, address)| Starting::Processor(start, address))
+        .map_err(|problem| format!("{problem}; or {LOCATION_FORMS}"))
+}
+
+// A range of locations in one memory, by their offsets, from `first` to
+// `last`, either of which may be left to the memory's own first or last; the
+// first is given as `named`.
+fn location_range(
+    first: Option<(Memory, u32)>,
+    last: Option<(Memory, u32)>,
+    named: &str,
+) -> Result<(Memory, u32, u32), String> {
+    let memory = first
+        .or(last)
+        .map(|(memory, _)| memory)
+        .expect("one end of a range given");
+    if let (Some((first, _)), Some((last, _))) = (first, last)
+        && first.name != last.name
+    {
+        return Err(format!(
+            "{named} is in {} and to in {}; give both in one memory",
+            first.name, last.name
+        ));
+    }
+    let first = first.map_or(0, |(_, offset)| offset);
+    let last = last.map_or(memory.size - 1, |(_, offset)| offset);
+    if last < first {
+        return Err(format!(
+            "to {} is below {named} {}; give a to of {} or above",
+            memory.at(last),
+            memory.at(first),
+            memory.at(first)
+        ));
+    }
+    Ok((memory, first, last))
+}
+
+// A refusal of `length` bytes from a location that run past its memory's
+// end.
+fn within(memory: Memory, offset: u32, length: u32) -> Result<(), String> {
+    let room = memory.size - offset;
+    if length > room {
+        return Err(format!(
+            "{length} bytes from {} run past {}, the end of {}; give at most {room} from there",
+            memory.at(offset),
+            memory.at(memory.size - 1),
+            memory.name
+        ));
+    }
+    Ok(())
 }
 
 const BYTE_FORMS: &str = "a byte is a number from 0 to 255, or hexadecimal from &00 to &FF, \
@@ -565,27 +746,30 @@ fn byte(value: &Value) -> Result<u8, String> {
 
 const CONDITION_FORMS: &str = "a condition is one of {\"execute\": address}, {\"read\": address}, \
                                {\"write\": address}, {\"in\": port, \"mask\": bits}, {\"out\": \
-                               port, \"mask\": bits}, or on a CPC {\"psg\": register} or \
-                               {\"crtc\": register}; port and mask are addresses, mask's set bits \
-                               being those the port's device decodes; all but in and out may add \
-                               \"to\", the last address or register of a range; execute and read \
-                               may add \"memory\": \"ram\" or \"rom\"; all but execute and in may \
-                               add \"value\", a byte, and with it \"value_to\", the last byte of a \
-                               range; write, psg and crtc may add \"changes\": true; any may add \
-                               \"when\", bytes memory must hold for a match; in until and gather, \
-                               any may add \"capture\"";
+                               port, \"mask\": bits}, {\"psg\": register} or {\"crtc\": \
+                               register}; execute, read and write take an address or a location, \
+                               such as \"ram &1C000\"; port and mask are addresses, mask's set \
+                               bits being those the port's device decodes; all but in and out may \
+                               add \"to\", the last address, location or register of a range, a \
+                               location in the same memory as the first; all but execute and in \
+                               may add \"value\", a byte, and with it \"value_to\", the last byte \
+                               of a range; write, psg and crtc may add \"changes\": true; any may \
+                               add \"when\", bytes memory must hold for a match; in until and \
+                               gather, any may add \"capture\"";
 
 const GUARD_FORMS: &str = "when is {\"address\": address, \"bytes\": bytes}: the bytes memory \
-                           must hold from that address, as pairs of hexadecimal digits with ?? \
-                           for any byte, such as \"3B 02\", 1 to 8 bytes, none past &FFFF";
+                           must hold from that address or location, as pairs of hexadecimal \
+                           digits with ?? for any byte, such as \"3B 02\", 1 to 8 bytes, none \
+                           past &FFFF or past the location's memory";
 
 const CAPTURE_FORMS: &str = "capture is {\"values\": paths, \"memory\": spans}, with at least \
                              one of the two: a path names one of the processor's values under \
                              cpu, such as \"cpu.a\", \"cpu.h\" or \"cpu.ixh\", and a span is \
                              {\"address\": address, \"length\": bytes}, 1 to 64 bytes, 1 if \
-                             length is not given, none past &FFFF; the address may be \
-                             \"cpu.sp\" or \"cpu.pc\", where the register points at the \
-                             capture, and the span then wraps past &FFFF to &0000";
+                             length is not given, none past &FFFF; the address may be a \
+                             location, the span then ending with its memory, or \"cpu.sp\" or \
+                             \"cpu.pc\", where the register points at the capture, the span \
+                             then wrapping past &FFFF to &0000";
 
 const PSG_REGISTER_FORMS: &str = "a PSG register is a number from 0 to 15";
 
@@ -628,7 +812,7 @@ struct Capturing {
 }
 
 fn same_span(one: &Span, other: &Span) -> bool {
-    (one.start, one.address, one.length) == (other.start, other.address, other.length)
+    (one.start, one.first, one.length) == (other.start, other.first, other.length)
 }
 
 // A value of the processor's, by inspect's path, which reaches no structure
@@ -655,7 +839,7 @@ fn captured_value(given: &Value) -> Result<(String, Vec<Segment>), String> {
     }
 }
 
-fn captured_span(given: &Value) -> Result<Span, String> {
+fn captured_span(machine: &Machine, given: &Value) -> Result<Span, String> {
     let fields = given
         .as_object()
         .ok_or_else(|| format!("memory holds {given}, which is not a span"))?;
@@ -670,7 +854,7 @@ fn captured_span(given: &Value) -> Result<Span, String> {
     let first = fields
         .get("address")
         .ok_or_else(|| format!("{given} has no address"))?;
-    let (start, first) = start(first).map_err(|problem| format!("address {problem}"))?;
+    let first = starting(machine, first).map_err(|problem| format!("address {problem}"))?;
     let length = fields
         .get("length")
         .map_or(Some(1), Value::as_i64)
@@ -678,18 +862,30 @@ fn captured_span(given: &Value) -> Result<Span, String> {
         .ok_or_else(|| {
             format!("{given} has a length that is not an integer from 1 to {CAPTURED_BYTES}")
         })?;
-    let length = match start {
-        START_ADDRESS => span(first, length)?,
-        _ => u16::try_from(length).expect("a length of 1 to CAPTURED_BYTES"),
-    };
-    Ok(Span {
-        start,
-        address: first,
-        length,
+    let bytes = u16::try_from(length).expect("a length of 1 to CAPTURED_BYTES");
+    Ok(match first {
+        Starting::Processor(START_ADDRESS, address) => Span {
+            start: START_ADDRESS,
+            first: address.into(),
+            length: span(address, length)?,
+        },
+        Starting::Processor(start, _) => Span {
+            start,
+            first: 0,
+            length: bytes,
+        },
+        Starting::Location(memory, offset) => {
+            within(memory, offset, bytes.into())?;
+            Span {
+                start: START_LOCATION,
+                first: memory.first + offset,
+                length: bytes,
+            }
+        }
     })
 }
 
-fn capturing(given: &Value) -> Result<Capturing, String> {
+fn capturing(machine: &Machine, given: &Value) -> Result<Capturing, String> {
     let fields = given
         .as_object()
         .ok_or_else(|| format!("{given} is not an object"))?;
@@ -722,7 +918,7 @@ fn capturing(given: &Value) -> Result<Capturing, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let memory = list("memory")?
         .iter()
-        .map(captured_span)
+        .map(|span| captured_span(machine, span))
         .collect::<Result<Vec<_>, _>>()?;
     if values.is_empty() && memory.is_empty() {
         return Err(format!("{given} captures nothing; give values or memory"));
@@ -743,7 +939,7 @@ impl JsonSchema for CaptureForms {
         let span = json!({
             "type": "object",
             "properties": {
-                "address": generator.subschema_for::<AddressOrRegisterForms>(),
+                "address": generator.subschema_for::<StartForms>(),
                 "length": { "type": "integer", "minimum": 1, "maximum": CAPTURED_BYTES },
             },
             "required": ["address"],
@@ -777,7 +973,7 @@ impl JsonSchema for GuardForms {
         Schema::try_from(json!({
             "type": "object",
             "properties": {
-                "address": generator.subschema_for::<AddressForms>(),
+                "address": generator.subschema_for::<AddressOrLocationForms>(),
                 "bytes": { "type": "string" },
             },
             "required": ["address", "bytes"],
@@ -802,6 +998,9 @@ impl<const CAPTURING: bool> JsonSchema for ConditionForms<CAPTURING> {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         let address = generator.subschema_for::<AddressForms>().to_value();
+        let place = generator
+            .subschema_for::<AddressOrLocationForms>()
+            .to_value();
         let byte = generator.subschema_for::<ByteForms>().to_value();
         let register = |most: u16| json!({ "type": "integer", "minimum": 0, "maximum": most });
         let capture = CAPTURING.then(|| generator.subschema_for::<CaptureForms>().to_value());
@@ -818,11 +1017,6 @@ impl<const CAPTURING: bool> JsonSchema for ConditionForms<CAPTURING> {
             }
             branch
         };
-        let with_memory = |mut branch: Value| {
-            let names: Vec<&str> = MEMORY_NAMES.iter().map(|(name, _)| *name).collect();
-            branch["properties"]["memory"] = json!({ "enum": names });
-            branch
-        };
         let with_value = |mut branch: Value| {
             branch["properties"]["value"] = byte.clone();
             branch["properties"]["value_to"] = byte.clone();
@@ -833,9 +1027,9 @@ impl<const CAPTURING: bool> JsonSchema for ConditionForms<CAPTURING> {
             branch
         };
         let branches = [
-            with_memory(condition("execute", "to", &address, &["execute"])),
-            with_value(with_memory(condition("read", "to", &address, &["read"]))),
-            with_changes(with_value(condition("write", "to", &address, &["write"]))),
+            condition("execute", "to", &place, &["execute"]),
+            with_value(condition("read", "to", &place, &["read"])),
+            with_changes(with_value(condition("write", "to", &place, &["write"]))),
             condition("in", "mask", &address, &["in", "mask"]),
             with_value(condition("out", "mask", &address, &["out", "mask"])),
             with_changes(with_value(condition(
@@ -871,8 +1065,6 @@ fn count_conditions_schema(generator: &mut SchemaGenerator) -> Schema {
     })
 }
 
-const MEMORY_NAMES: [(&str, Memory); 2] = [("ram", RAM), ("rom", ROM)];
-
 const KIND_NAMES: [(&str, Kind); 7] = [
     ("execute", EXECUTE),
     ("read", READ),
@@ -888,7 +1080,7 @@ const KIND_NAMES: [(&str, Kind); 7] = [
 // several ticks, the processor taking the byte the last of them leaves on the
 // bus (colophon-emulator's cpc_tick and z80.c's IO_READ_T4, at 7a23101), where
 // a condition is decided at the first; a Spectrum's is refused alike, so that
-// a condition means the same on either machine.
+// a condition means the same on every machine.
 fn takes_value(kind: Kind) -> bool {
     kind != EXECUTE && kind != IN
 }
@@ -898,15 +1090,30 @@ fn takes_changes(kind: Kind) -> bool {
     kind == WRITE || kind == PSG || kind == CRTC
 }
 
-fn written_as(kind: Kind, number: u16) -> Value {
+// A condition's address, location or register, as the journal writes it.
+fn written_as(machine: &Machine, kind: Kind, located: bool, number: u32) -> Value {
     if kind == PSG || kind == CRTC {
         json!(number)
+    } else if located {
+        json!(location_written(machine, number))
     } else {
-        json!(Hexadecimal::address(number))
+        json!(Hexadecimal::address(number as u16))
     }
 }
 
-fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>), String> {
+// A location as answers write it.
+fn location_written(machine: &Machine, location: u32) -> String {
+    let (memory, offset) = machine
+        .memory_of(location)
+        .expect("a location the machine holds");
+    memory.at(offset)
+}
+
+fn condition(
+    machine: &Machine,
+    value: &Value,
+    list: List,
+) -> Result<(Condition, Option<Capturing>), String> {
     let fields = value
         .as_object()
         .ok_or_else(|| format!("{value} is not an object"))?;
@@ -924,21 +1131,44 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
             ),
         });
     };
-    let parse: fn(&Value) -> Result<u16, String> = match kind {
-        PSG => psg_register,
-        CRTC => crtc_register,
-        _ => address,
+    let of_memory = kind == EXECUTE || kind == READ || kind == WRITE;
+    // A range's ends, each an address, a location or a register, as the
+    // number the condition compares.
+    let parse = |given: &Value| -> Result<(u32, Option<Memory>), String> {
+        match kind {
+            PSG => psg_register(given).map(|number| (number.into(), None)),
+            CRTC => crtc_register(given).map(|number| (number.into(), None)),
+            _ if of_memory => match address_or_location(machine, given)? {
+                AddressOrLocation::Address(address) => Ok((address.into(), None)),
+                AddressOrLocation::Location(memory, offset) => {
+                    Ok((memory.first + offset, Some(memory)))
+                }
+            },
+            _ => address(given).map(|address| (address.into(), None)),
+        }
     };
-    let first = parse(&fields[name]).map_err(|problem| format!("{name} {problem}"))?;
+    let (first, located) = parse(&fields[name]).map_err(|problem| format!("{name} {problem}"))?;
+    if let Some(memory) = located.filter(|memory| kind == WRITE && !machine.writes_reach(*memory)) {
+        return Err(format!(
+            "{value} watches {}, which a CPC's writes pass through to the RAM beneath; give write \
+             a location in ram",
+            memory.name
+        ));
+    }
+    if fields.contains_key("memory") && of_memory {
+        return Err(format!(
+            "{value} has memory; to match the bytes of one memory, give {name} and to as \
+             locations in it, such as {{\"{name}\": \"lower rom &0000\", \"to\": \"lower rom \
+             &3FFF\"}}"
+        ));
+    }
     let port = kind == IN || kind == OUT;
     let other = if port { "mask" } else { "to" };
-    let takes_memory = kind == EXECUTE || kind == READ;
     if let Some(unknown) = fields.keys().find(|key| {
         *key != name
             && *key != other
             && *key != "capture"
             && *key != "when"
-            && !(takes_memory && *key == "memory")
             && !(takes_value(kind) && (*key == "value" || *key == "value_to"))
             && !(takes_changes(kind) && *key == "changes")
     }) {
@@ -981,7 +1211,9 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
         .unwrap_or(false);
     let when = fields
         .get("when")
-        .map(|given| guard(given).map_err(|problem| format!("when: {problem}; {GUARD_FORMS}")))
+        .map(|given| {
+            guard(machine, given).map_err(|problem| format!("when: {problem}; {GUARD_FORMS}"))
+        })
         .transpose()?
         .unwrap_or(NO_GUARD);
     let capture = fields
@@ -992,20 +1224,10 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
                     "count conditions take no capture; capture in until or gather".to_owned(),
                 );
             }
-            capturing(given).map_err(|problem| format!("capture: {problem}; {CAPTURE_FORMS}"))
+            capturing(machine, given)
+                .map_err(|problem| format!("capture: {problem}; {CAPTURE_FORMS}"))
         })
         .transpose()?;
-    let memory = fields
-        .get("memory")
-        .map(|given| {
-            MEMORY_NAMES
-                .iter()
-                .find(|(name, _)| given.as_str() == Some(name))
-                .map(|(_, memory)| *memory)
-                .ok_or_else(|| format!("memory is {given}; give \"ram\" or \"rom\""))
-        })
-        .transpose()?
-        .unwrap_or(ANY_MEMORY);
     let (last, mask) = if port {
         let mask = fields
             .get("mask")
@@ -1013,13 +1235,27 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
         let mask = address(mask).map_err(|problem| format!("mask {problem}"))?;
         (first, mask)
     } else {
-        let last = fields
+        let (last, last_located) = fields
             .get("to")
             .map(|to| parse(to).map_err(|problem| format!("to {problem}")))
             .transpose()?
-            .unwrap_or(first);
+            .unwrap_or((first, located));
+        let named = |memory: Option<Memory>| memory.map(|memory| memory.name);
+        if named(last_located) != named(located) {
+            return Err(match located {
+                Some(memory) => format!(
+                    "{value} runs from a location in {} to {}; give to as a location in {} \
+                     too",
+                    memory.name, fields["to"], memory.name
+                ),
+                None => format!(
+                    "{value} runs from an address to a location; give to as an address too, or \
+                     both as locations in one memory"
+                ),
+            });
+        }
         if last < first {
-            let shown = |at: u16| match written_as(kind, at) {
+            let shown = |at: u32| match written_as(machine, kind, located.is_some(), at) {
                 Value::String(text) => text,
                 number => number.to_string(),
             };
@@ -1035,11 +1271,11 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
         kind,
         first,
         last,
+        located: located.is_some(),
         mask,
         first_value,
         last_value,
         changes,
-        memory,
         when,
         list,
         captures: capture.is_some(),
@@ -1047,7 +1283,7 @@ fn condition(value: &Value, list: List) -> Result<(Condition, Option<Capturing>)
     Ok((condition, capture))
 }
 
-fn guard(given: &Value) -> Result<Guard, String> {
+fn guard(machine: &Machine, given: &Value) -> Result<Guard, String> {
     let fields = given
         .as_object()
         .ok_or_else(|| format!("{given} is not an object"))?;
@@ -1062,7 +1298,8 @@ fn guard(given: &Value) -> Result<Guard, String> {
     let first = fields
         .get("address")
         .ok_or_else(|| format!("{given} has no address"))?;
-    let first = address(first).map_err(|problem| format!("address {problem}"))?;
+    let first =
+        address_or_location(machine, first).map_err(|problem| format!("address {problem}"))?;
     let bytes = fields
         .get("bytes")
         .ok_or_else(|| format!("{given} has no bytes"))?;
@@ -1076,10 +1313,21 @@ fn guard(given: &Value) -> Result<Guard, String> {
             pattern.len()
         ));
     }
-    let length = span(first, pattern.len() as i64)?;
+    let length = u8::try_from(pattern.len()).expect("a length of 1 to GUARD_BYTES");
+    let (first, located) = match first {
+        AddressOrLocation::Address(address) => {
+            span(address, length.into())?;
+            (address.into(), false)
+        }
+        AddressOrLocation::Location(memory, offset) => {
+            within(memory, offset, length.into())?;
+            (memory.first + offset, true)
+        }
+    };
     let mut guard = Guard {
-        address: first,
-        length: u8::try_from(length).expect("a length of 1 to GUARD_BYTES"),
+        first,
+        located,
+        length,
         ..NO_GUARD
     };
     for (offset, (byte, mask)) in pattern.into_iter().enumerate() {
@@ -1091,6 +1339,7 @@ fn guard(given: &Value) -> Result<Guard, String> {
 
 // The conditions of until, gather or count, added to those of the others.
 fn conditions(
+    machine: &Machine,
     field: &str,
     listed: Option<&Value>,
     list: List,
@@ -1112,7 +1361,7 @@ fn conditions(
         ));
     }
     for (index, value) in listed.iter().enumerate() {
-        let (condition, capture) = condition(value, list)
+        let (condition, capture) = condition(machine, value, list)
             .map_err(|problem| format!("{field}[{index}]: {problem}; {CONDITION_FORMS}"))?;
         into.conditions.push(condition);
         into.capturing.push(capture);
@@ -1141,6 +1390,7 @@ struct Named {
 }
 
 fn watched_for(
+    machine: &Machine,
     until: Option<&Value>,
     gather: Option<&Value>,
     count: Option<&Value>,
@@ -1152,9 +1402,9 @@ fn watched_for(
         spans: Vec::new(),
         named: Vec::new(),
     };
-    conditions("until", until, UNTIL, &mut watched)?;
-    conditions("gather", gather, GATHER, &mut watched)?;
-    conditions("count", count, COUNT, &mut watched)?;
+    conditions(machine, "until", until, UNTIL, &mut watched)?;
+    conditions(machine, "gather", gather, GATHER, &mut watched)?;
+    conditions(machine, "count", count, COUNT, &mut watched)?;
     for capture in watched.capturing.iter().flatten() {
         for value in &capture.values {
             if !watched.values.iter().any(|(path, _)| *path == value.0) {
@@ -1297,29 +1547,25 @@ fn journaled<T: Serialize>(request: &T) -> Value {
 }
 
 // Each list of conditions a request gave, as the journal keeps it, whatever
-// form it was given in: its addresses and its bytes after &, its registers by
-// their numbers, a range of one address, register or byte as that one, the
-// bytes from 0 to &FF as none, changes where it is true, when's bytes as pairs
-// of capital digits, or ??, a space between each, and a capture's spans each
+// form it was given in: its addresses and its bytes after &, its locations as
+// a memory's name and an offset after &, its registers by their numbers, a
+// range of one address, location, register or byte as that one, the bytes
+// from 0 to &FF as none, changes where it is true, when's bytes as pairs of
+// capital digits, or ??, a space between each, and a capture's spans each
 // with its length.
-fn journal_conditions(arguments: &mut Value, watched_for: &WatchedFor) {
+fn journal_conditions(machine: &Machine, arguments: &mut Value, watched_for: &WatchedFor) {
     let written = |(condition, capture): (&Condition, &Option<Capturing>)| {
         let (name, _) = KIND_NAMES
             .iter()
             .find(|(_, kind)| *kind == condition.kind)
             .expect("every kind is named");
         let mut fields = Map::new();
-        fields.insert(
-            (*name).to_owned(),
-            written_as(condition.kind, condition.first),
-        );
+        let written = |number| written_as(machine, condition.kind, condition.located, number);
+        fields.insert((*name).to_owned(), written(condition.first));
         if condition.kind == IN || condition.kind == OUT {
-            fields.insert(
-                "mask".to_owned(),
-                written_as(condition.kind, condition.mask),
-            );
+            fields.insert("mask".to_owned(), written(condition.mask.into()));
         } else if condition.last != condition.first {
-            fields.insert("to".to_owned(), written_as(condition.kind, condition.last));
+            fields.insert("to".to_owned(), written(condition.last));
         }
         if (condition.first_value, condition.last_value) != (0, 0xFF) {
             fields.insert(
@@ -1344,16 +1590,15 @@ fn journal_conditions(arguments: &mut Value, watched_for: &WatchedFor) {
                     _ => format!("{:02X}", when.bytes[offset]),
                 })
                 .collect();
+            let address = if when.located {
+                json!(location_written(machine, when.first))
+            } else {
+                json!(Hexadecimal::address(when.first as u16))
+            };
             fields.insert(
                 "when".to_owned(),
-                json!({ "address": Hexadecimal::address(when.address), "bytes": bytes.join(" ") }),
+                json!({ "address": address, "bytes": bytes.join(" ") }),
             );
-        }
-        if let Some((name, _)) = MEMORY_NAMES
-            .iter()
-            .find(|(_, memory)| *memory == condition.memory)
-        {
-            fields.insert("memory".to_owned(), json!(name));
         }
         if let Some(capture) = capture {
             let mut captured = Map::new();
@@ -1365,9 +1610,7 @@ fn journal_conditions(arguments: &mut Value, watched_for: &WatchedFor) {
                 let memory: Vec<Value> = capture
                     .memory
                     .iter()
-                    .map(|span| {
-                        json!({ "address": start_written(span.start, span.address), "length": span.length })
-                    })
+                    .map(|span| json!({ "address": span_written(machine, span), "length": span.length }))
                     .collect();
                 captured.insert("memory".to_owned(), json!(memory));
             }
@@ -1389,18 +1632,17 @@ fn journal_conditions(arguments: &mut Value, watched_for: &WatchedFor) {
 }
 
 // A number as a CPC's own documentation writes it, in hexadecimal after &:
-// an address or a port in four digits, a byte in two, and an address in a
-// 6128's second 64K in five.
+// an address or a port in four digits, and a byte in two.
 #[derive(Clone, Copy)]
 struct Hexadecimal {
-    value: u32,
+    value: u16,
     digits: usize,
 }
 
 impl Hexadecimal {
     fn address(address: u16) -> Hexadecimal {
         Hexadecimal {
-            value: address.into(),
+            value: address,
             digits: 4,
         }
     }
@@ -1409,13 +1651,6 @@ impl Hexadecimal {
         Hexadecimal {
             value: byte.into(),
             digits: 2,
-        }
-    }
-
-    fn ram(address: u32) -> Hexadecimal {
-        Hexadecimal {
-            value: address,
-            digits: if address > 0xFFFF { 5 } else { 4 },
         }
     }
 }
@@ -1523,7 +1758,7 @@ fn text_pattern(text: &str) -> Result<Vec<(u8, u8)>, String> {
 struct OpenRequest {
     #[schemars(schema_with = "machine_names")]
     machine: String,
-    /// Path of a snapshot to load: a CPC .sna, of which the version 1 fields are read, or a 48K Spectrum .sna. Not with `state`.
+    /// Path of a snapshot to load: a CPC .sna, of which the version 1 fields are read; a spectrum48's 48K .sna or a spectrumplus2's 128K .sna; or a Spectrum's .z80 or .szx. A Spectrum's file is told by its name's extension. Not with `state`.
     #[schemars(transform = absent_not_null)]
     snapshot: Option<PathBuf>,
     /// Path of a state file that `state_save` wrote. Not with `snapshot`.
@@ -1564,18 +1799,17 @@ struct RunRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(skip_serializing_if = "Option::is_none")]
     ticks: Option<i64>,
-    /// Conditions that stop the run at the first match. The kinds:
+    /// Conditions that stop the run at the first match. `execute`, `read` and `write` take a location as well as an address, which matches its byte at whatever address the processor reaches it: `{"write": "ram &1C123"}`. The kinds:
     /// - `{"execute": address}`: before the instruction that starts there, but never before the run's first.
     /// - `{"read": address}`, `{"write": address}`: after an instruction that reads the byte as data, or writes it.
     /// - `{"in": port, "mask": bits}`, `{"out": port, "mask": bits}`: after an instruction that reads or writes a port matching `port` on the bits set in `mask`. `{"out": "&7F00", "mask": "&C000"}` is a CPC's Gate Array, `{"out": "&FE", "mask": "&01"}` a Spectrum's ULA.
-    /// - `{"psg": register}`, `{"crtc": register}`: after an instruction that writes that register of a CPC's PSG or 6845.
+    /// - `{"psg": register}`, `{"crtc": register}`: after an instruction that writes that register of a CPC's or a spectrumplus2's PSG, or of a CPC's 6845.
     ///
     /// The options:
-    /// - `to`: the last address or register of a range.
-    /// - `memory`: `"ram"` or `"rom"`, to match only bytes the RAM or a ROM holds.
+    /// - `to`: the last address, location or register of a range, a location in the same memory as the first.
     /// - `value`, with `value_to` for a range: match only when the byte read, written or given to the register is `value`, or from `value` to `value_to`.
     /// - `changes`: `true` matches only a write that changes what is held.
-    /// - `when`: `{"address": address, "bytes": "3B 02"}` matches only while memory holds those bytes from that address, `??` for any byte. Memory is read as the match is made, so to match a word written with a value, put the condition on the byte written last: the high byte for `LD (nn),HL`, the low byte for `PUSH`.
+    /// - `when`: `{"address": address, "bytes": "3B 02"}` matches only while memory holds those bytes from that address or location, `??` for any byte. Memory is read as the match is made, so to match a word written with a value, put the condition on the byte written last: the high byte for `LD (nn),HL`, the low byte for `PUSH`.
     /// - `capture`: `{"values": ["cpu.a"], "memory": [{"address": "cpu.sp", "length": 2}]}` adds to each match what the machine held, before an `execute`'s instruction runs or after an access's instruction ends.
     #[schemars(schema_with = "conditions_schema")]
     #[schemars(transform = absent_not_null)]
@@ -1592,7 +1826,7 @@ struct RunRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(skip_serializing_if = "Option::is_none")]
     gather_last: Option<bool>,
-    /// Conditions, written as `until`'s without `capture`, whose matches are counted by place: an instruction, a byte read, a byte written, a port or a register. Each place is listed once, with its count and first match. On a CPC a ROM's byte and the RAM's byte at the same address are 2 places. The run stops at the 256th place, unless `path` or `count_by` `"range"` is given.
+    /// Conditions, written as `until`'s without `capture`, whose matches are counted by place: an instruction, a byte read, a byte written, a port or a register. Each place is listed once, with its count and first match. A byte's place is its location, so where an address reaches a ROM and the RAM, or two banks, it makes 2 places. The run stops at the 256th place, unless `path` or `count_by` `"range"` is given.
     #[schemars(schema_with = "count_conditions_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
@@ -1819,16 +2053,9 @@ struct SetRequest {
 #[serde(deny_unknown_fields)]
 struct PeekRequest {
     handle: String,
-    /// The first address, or `"cpu.sp"` or `"cpu.pc"` for where that register points. Give this or `ram`.
-    #[schemars(schema_with = "address_or_register_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default)]
-    address: Option<Value>,
-    /// The first address in a CPC's RAM. Give this or `address`.
-    #[schemars(schema_with = "ram_address_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default)]
-    ram: Option<Value>,
+    /// The first address, the first location, or `"cpu.sp"` or `"cpu.pc"` for where that register points.
+    #[schemars(schema_with = "start_schema")]
+    address: Value,
     /// How many bytes. From `cpu.sp` or `cpu.pc` they wrap past &FFFF. Default 1.
     #[schemars(range(min = 1, max = MOST_BYTES))]
     #[schemars(transform = absent_not_null)]
@@ -1840,16 +2067,9 @@ struct PeekRequest {
 struct PokeRequest {
     #[serde(skip_serializing)]
     handle: String,
-    /// The first address. Give this or `ram`.
-    #[schemars(schema_with = "address_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    address: Option<Value>,
-    /// The first address in a CPC's RAM. Give this or `address`.
-    #[schemars(schema_with = "ram_address_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ram: Option<Value>,
+    /// The first address or location.
+    #[schemars(schema_with = "address_or_location_schema")]
+    address: Value,
     /// Pairs of hexadecimal digits: `3E05C9` or `3E 05 C9`.
     bytes: String,
 }
@@ -1864,18 +2084,13 @@ struct FindRequest {
     /// ASCII, matched on each byte's low 7 bits; case matters. Give this or `bytes`.
     #[schemars(transform = absent_not_null)]
     text: Option<String>,
-    /// The first address. Default &0000. Give this or `ram`.
-    #[schemars(schema_with = "address_schema")]
+    /// The first address or location. Default &0000, or with a location as `to` the first of its memory.
+    #[schemars(schema_with = "address_or_location_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
     address: Option<Value>,
-    /// The first address in a CPC's RAM. Give this or `address`.
-    #[schemars(schema_with = "ram_address_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default)]
-    ram: Option<Value>,
-    /// The last address a match may reach. Default &FFFF, or the RAM's last with `ram`.
-    #[schemars(schema_with = "ram_address_schema")]
+    /// The last address or location a match may reach, given as `address` is. Default &FFFF, or with a location the last of its memory.
+    #[schemars(schema_with = "address_or_location_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
     to: Option<Value>,
@@ -1888,16 +2103,16 @@ struct CompareRequest {
     /// The name of a state kept from this machine. Give this or `other`.
     #[schemars(transform = absent_not_null)]
     state: Option<String>,
-    /// The handle of another CPC. Give this or `state`.
+    /// The handle of another machine with the memory, a CPC for a CPC or a Spectrum of the same model. Give this or `state`.
     #[schemars(transform = absent_not_null)]
     other: Option<String>,
-    /// The first address. Default &0000.
-    #[schemars(schema_with = "ram_address_schema")]
+    /// The first location. Default: the first of `to`'s memory, or `"ram &0000"`.
+    #[schemars(schema_with = "location_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
-    ram: Option<Value>,
-    /// The last address. Default: the last address both RAMs hold.
-    #[schemars(schema_with = "ram_address_schema")]
+    location: Option<Value>,
+    /// The last location, in the same memory. Default: the last that both sides hold.
+    #[schemars(schema_with = "location_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
     to: Option<Value>,
@@ -1916,8 +2131,8 @@ struct ScreenRequest {
     /// The layout of the bytes. Default `video`.
     #[schemars(transform = absent_not_null)]
     reading: Option<Reading>,
-    /// The first byte's RAM address. Default: the 6845's display start, from R12 and R13.
-    #[schemars(schema_with = "ram_address_schema")]
+    /// The first byte's location, in the RAM. Default: the 6845's display start, from R12 and R13.
+    #[schemars(schema_with = "location_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
     base: Option<Value>,
@@ -1947,16 +2162,9 @@ struct ScreenRequest {
 #[serde(deny_unknown_fields)]
 struct DisassembleRequest {
     handle: String,
-    /// The first instruction's address, or `"cpu.pc"` or `"cpu.sp"` for where that register points. Give this or `ram`.
-    #[schemars(schema_with = "address_or_register_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default)]
-    address: Option<Value>,
-    /// The first instruction's address in a CPC's RAM. Give this or `address`.
-    #[schemars(schema_with = "ram_address_schema")]
-    #[schemars(transform = absent_not_null)]
-    #[serde(default)]
-    ram: Option<Value>,
+    /// The first instruction's address or location, or `"cpu.pc"` or `"cpu.sp"` for where that register points.
+    #[schemars(schema_with = "start_schema")]
+    address: Value,
     /// Default 16.
     #[schemars(range(min = 1, max = MOST_INSTRUCTIONS_LISTED))]
     #[schemars(transform = absent_not_null)]
@@ -1996,6 +2204,16 @@ struct Opened {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     crtc_type: Option<u8>,
+    /// The machine's memories, which locations name: its RAM, then its ROMs.
+    memories: Vec<MemoryHeld>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct MemoryHeld {
+    /// The memory's name, as a location gives it.
+    name: String,
+    /// The last offset in it, in hexadecimal after &: the first is &0000.
+    last: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -2165,7 +2383,7 @@ struct Matched {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     out: Option<Hexadecimal>,
-    /// The number of a CPC's PSG register written, 0 to 15.
+    /// The number of a PSG register written, 0 to 15.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     psg: Option<u16>,
@@ -2173,14 +2391,10 @@ struct Matched {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     crtc: Option<u16>,
-    /// On a CPC, the ROM that held the instruction or answered the read: `"lower"`, or `"upper N"` for upper ROM N. Not given for the RAM, nor for a write.
+    /// The location of the instruction or the byte, such as `"ram &1C123"` or `"rom 1 &15F2"`. Not given where the address can reach no other byte, nor for a port or a register.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    rom: Option<String>,
-    /// On a CPC, the byte's address in the RAM, in hexadecimal after &, where it differs from the address reached, as on a 6128 paging in its second 64K.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The byte read, written or given to the register, in hexadecimal after &. Not given for an `execute` match.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
@@ -2189,14 +2403,10 @@ struct Matched {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     pc: Option<Hexadecimal>,
-    /// On a CPC, the ROM that held the instruction at `pc`, as `rom` gives it.
+    /// The location of the instruction at `pc`. Not given where `pc` can reach no other byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    pc_rom: Option<String>,
-    /// On a CPC, the RAM address of the instruction at `pc`, in hexadecimal after &, as `ram` gives it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    pc_ram: Option<Hexadecimal>,
+    pc_location: Option<String>,
     /// The beam's position across its line, in samples, as `monitor.beam_x` counts it.
     beam_x: u16,
     /// The beam's line, as `monitor.beam_y` counts it.
@@ -2220,8 +2430,14 @@ struct Captured {
 
 #[derive(Serialize, JsonSchema)]
 struct CapturedSpan {
-    /// The span's first address, in hexadecimal after &: for `cpu.sp` or `cpu.pc`, the address the register held.
-    address: Hexadecimal,
+    /// The span's first address, in hexadecimal after &: for `cpu.sp` or `cpu.pc`, the address the register held. Not given for a span at a location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = absent_not_null)]
+    address: Option<Hexadecimal>,
+    /// The span's first location. Given for a span at a location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = absent_not_null)]
+    location: Option<String>,
     /// The bytes, as pairs of hexadecimal digits.
     bytes: String,
 }
@@ -2229,7 +2445,12 @@ struct CapturedSpan {
 impl Captured {
     // What a match captured: the values and the spans the conditions it
     // matched name, each once.
-    fn of(seen: &Match, capture: Option<&Capture>, watched_for: &WatchedFor) -> Option<Captured> {
+    fn of(
+        machine: &Machine,
+        seen: &Match,
+        capture: Option<&Capture>,
+        watched_for: &WatchedFor,
+    ) -> Option<Captured> {
         let capture = capture?;
         let named = watched_for
             .named
@@ -2258,8 +2479,12 @@ impl Captured {
         for (index, span) in watched_for.spans.iter().enumerate() {
             let length = usize::from(span.length);
             if named.spans & (1 << index) != 0 {
+                let located = span.start == START_LOCATION;
                 memory.push(CapturedSpan {
-                    address: Hexadecimal::address(capture.cpu.start(span.start, span.address)),
+                    address: (!located).then(|| {
+                        Hexadecimal::address(capture.cpu.start(span.start, span.first as u16))
+                    }),
+                    location: located.then(|| location_written(machine, span.first)),
                     bytes: digit_pairs(&capture.memory[offset..offset + length]),
                 });
             }
@@ -2269,29 +2494,23 @@ impl Captured {
     }
 }
 
-// Where a CPC holds a byte of memory, by its location, when the address the
-// processor reached it at does not say: the ROM that holds it, the lower ROM
-// or an upper ROM by its number, as WinAPE shows a breakpoint "at #C006 in an
-// Upper ROM [...] as 0006:Upper n"
-// (https://web.archive.org/web/20160525234943/http://www.winape.net/help/breakpoints.html),
-// or the RAM's own address.
-fn holder(location: u32, address: u16) -> (Option<String>, Option<Hexadecimal>) {
-    if location >= FIRST_ROM_LOCATION {
-        let rom = match (location - FIRST_ROM_LOCATION) / ROM_BYTES {
-            0 => "lower".to_owned(),
-            upper => format!("upper {}", upper - 1),
-        };
-        (Some(rom), None)
-    } else if location != u32::from(address) {
-        (None, Some(Hexadecimal::ram(location)))
-    } else {
-        (None, None)
-    }
+// A location as an answer gives it beside the address that reached it, or
+// none where the address, as the processor writes or reads it, can reach no
+// other byte.
+fn location_beside(
+    machine: &Machine,
+    location: u32,
+    first: u16,
+    last: u16,
+    writing: bool,
+) -> Option<String> {
+    (!machine.reaches_one_byte(first, last, writing)).then(|| location_written(machine, location))
 }
 
 impl Matched {
     // Each match a run kept that the list chose, with what it captured.
     fn listed<'a>(
+        machine: &'a Machine,
         watched: &'a Watched,
         watched_for: &'a WatchedFor,
         chosen: fn(&Match) -> bool,
@@ -2307,26 +2526,26 @@ impl Matched {
                     .get(index)
                     .filter(|_| seen.captured)
                     .map(|slot| &watched.captures[*slot as usize]);
-                let captured = Captured::of(seen, capture, watched_for);
-                Matched::of(seen, captured, watched.paged)
+                let captured = Captured::of(machine, seen, capture, watched_for);
+                Matched::of(machine, seen, captured)
             })
     }
 
-    fn of(seen: &Match, captured: Option<Captured>, paged: bool) -> Matched {
+    fn of(machine: &Machine, seen: &Match, captured: Option<Captured>) -> Matched {
         let at = |kind| (seen.kind == kind).then_some(Hexadecimal::address(seen.address));
         let access = seen.kind != EXECUTE;
         let made = access && !seen.response;
         // A port's location and a register's are the port and the register.
-        let (rom, ram) = if paged {
-            holder(seen.location, seen.address)
-        } else {
-            (None, None)
-        };
-        let (pc_rom, pc_ram) = if paged && made {
-            holder(seen.pc_location, seen.pc)
-        } else {
-            (None, None)
-        };
+        let memory = seen.kind == EXECUTE || seen.kind == READ || seen.kind == WRITE;
+        let location = memory
+            .then(|| {
+                let (address, writing) = (seen.address, seen.kind == WRITE);
+                location_beside(machine, seen.location, address, address, writing)
+            })
+            .flatten();
+        let pc_location = made
+            .then(|| location_beside(machine, seen.pc_location, seen.pc, seen.pc, false))
+            .flatten();
         Matched {
             tick: seen.tick,
             execute: at(EXECUTE),
@@ -2336,12 +2555,10 @@ impl Matched {
             out: at(OUT),
             psg: (seen.kind == PSG).then_some(seen.address),
             crtc: (seen.kind == CRTC).then_some(seen.address),
-            rom,
-            ram,
+            location,
             value: access.then_some(Hexadecimal::byte(seen.value)),
             pc: made.then_some(Hexadecimal::address(seen.pc)),
-            pc_rom,
-            pc_ram,
+            pc_location,
             beam_x: seen.beam_x,
             beam_y: seen.beam_y,
             captured,
@@ -2374,7 +2591,7 @@ struct Counted {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     out: Option<Hexadecimal>,
-    /// The number of a CPC's PSG register written, 0 to 15. With `count_by` `"pc"`, the first match's.
+    /// The number of a PSG register written, 0 to 15. With `count_by` `"pc"`, the first match's.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     psg: Option<u16>,
@@ -2382,26 +2599,18 @@ struct Counted {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     crtc: Option<u16>,
-    /// On a CPC, the ROM that held the byte, as a match's `rom` gives it. Part of the place with `count_by` `"address"`.
+    /// The location of the instruction or the byte, as a match's `location` gives it. The place is the location, not the address, with `count_by` `"address"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    rom: Option<String>,
-    /// On a CPC, the byte's RAM address, in hexadecimal after &, as a match's `ram` gives it. Part of the place with `count_by` `"address"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The address of the instruction that made the first match, in hexadecimal after &; with `count_by` `"pc"`, the place. Not given for an `execute` place, nor for an access an interrupt response made.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     pc: Option<Hexadecimal>,
-    /// On a CPC, the ROM that held the instruction at `pc`, as `rom` gives it.
+    /// The location of the instruction at `pc`. Not given where `pc` can reach no other byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    pc_rom: Option<String>,
-    /// On a CPC, the RAM address of the instruction at `pc`, in hexadecimal after &, as `ram` gives it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    pc_ram: Option<Hexadecimal>,
+    pc_location: Option<String>,
     /// The instruction's bytes as first fetched there, at most 4, so code overwritten since still shows what ran. Given for an `execute` place only.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
@@ -2411,8 +2620,8 @@ struct Counted {
 }
 
 impl Counted {
-    fn of((place, count): &(Place, u32), paged: bool) -> Counted {
-        let first = Matched::of(&place.first, None, paged);
+    fn of(machine: &Machine, (place, count): &(Place, u32)) -> Counted {
+        let first = Matched::of(machine, &place.first, None);
         let access = place.first.kind != EXECUTE;
         Counted {
             tick: first.tick,
@@ -2423,11 +2632,9 @@ impl Counted {
             out: first.out,
             psg: first.psg,
             crtc: first.crtc,
-            rom: first.rom,
-            ram: first.ram,
+            location: first.location,
             pc: first.pc,
-            pc_rom: first.pc_rom,
-            pc_ram: first.pc_ram,
+            pc_location: first.pc_location,
             bytes: (!access).then(|| digit_pairs(&place.bytes[..usize::from(place.length)])),
             count: *count,
         }
@@ -2457,7 +2664,7 @@ struct CountedRange {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     out: Option<Hexadecimal>,
-    /// The number of the first of a CPC's PSG registers written, 0 to 15.
+    /// The number of the first of the PSG's registers written, 0 to 15.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     psg: Option<u16>,
@@ -2467,14 +2674,10 @@ struct CountedRange {
     crtc: Option<u16>,
     /// The last place's address or port, in hexadecimal after &, or its register's number, as the first is given.
     to: AddressOrNumber,
-    /// On a CPC, the ROM that held the instructions or answered the reads, as a match's `rom` gives it.
+    /// The first place's location, the rest following it in the same memory. Not given where no address of the range can reach another byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    rom: Option<String>,
-    /// On a CPC, the first place's RAM address, in hexadecimal after &, as a match's `ram` gives it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The number of places in the range.
     places: u32,
     /// The number of times the range's places matched, added up.
@@ -2497,7 +2700,7 @@ struct Folding<'a> {
 }
 
 impl CountedRange {
-    fn folded(counts: &[(Place, u32)], paged: bool) -> Vec<CountedRange> {
+    fn folded(machine: &Machine, counts: &[(Place, u32)]) -> Vec<CountedRange> {
         // Places that may share a range: of one kind, in the RAM or in one
         // ROM, each reached at an address the same distance from where that
         // holds it.
@@ -2548,8 +2751,16 @@ impl CountedRange {
         foldings
             .into_iter()
             .map(|folding| {
-                let kind = folding.first.first.kind;
-                let first = Matched::of(&folding.first.first, None, paged);
+                let seen = &folding.first.first;
+                let kind = seen.kind;
+                let first = Matched::of(machine, seen, None);
+                let memory = kind == EXECUTE || kind == READ || kind == WRITE;
+                let location = memory
+                    .then(|| {
+                        let (address, last) = (seen.address, folding.last);
+                        location_beside(machine, seen.location, address, last, kind == WRITE)
+                    })
+                    .flatten();
                 CountedRange {
                     execute: first.execute,
                     read: first.read,
@@ -2563,8 +2774,7 @@ impl CountedRange {
                     } else {
                         AddressOrNumber::Address(Hexadecimal::address(folding.last))
                     },
-                    rom: first.rom,
-                    ram: first.ram,
+                    location,
                     places: folding.places,
                     count: folding.count,
                 }
@@ -2647,12 +2857,13 @@ fn line<T: Serialize>(file: &mut NewFile, list: &'static str, entry: T) -> io::R
 }
 
 fn write_lists(
+    machine: &Machine,
     file: &mut NewFile,
     watched: &Watched,
     watched_for: &WatchedFor,
     ranges: Option<Vec<CountedRange>>,
 ) -> io::Result<()> {
-    for matched in Matched::listed(watched, watched_for, |seen| seen.gathers) {
+    for matched in Matched::listed(machine, watched, watched_for, |seen| seen.gathers) {
         line(file, "gather", matched)?;
     }
     match ranges {
@@ -2663,7 +2874,7 @@ fn write_lists(
         }
         None => {
             for place in &watched.counts {
-                line(file, "count", Counted::of(place, watched.paged))?;
+                line(file, "count", Counted::of(machine, place))?;
             }
         }
     }
@@ -2702,6 +2913,7 @@ impl Ran {
     // stands where the run left it.
     fn watched(
         mut self,
+        machine: &Machine,
         watched: &Watched,
         watched_for: &WatchedFor,
         lists: Lists,
@@ -2719,15 +2931,15 @@ impl Ran {
         }
         self.matched = watched
             .matched
-            .then(|| Matched::listed(watched, watched_for, |seen| seen.stops).collect());
+            .then(|| Matched::listed(machine, watched, watched_for, |seen| seen.stops).collect());
         let ranges = lists
             .ranging
-            .then(|| CountedRange::folded(&watched.counts, watched.paged));
+            .then(|| CountedRange::folded(machine, &watched.counts));
         let counted = ranges.as_ref().map_or(watched.counts.len(), Vec::len);
         let Some(mut file) = lists.file else {
-            self.gathered = lists
-                .gathering
-                .then(|| Matched::listed(watched, watched_for, |seen| seen.gathers).collect());
+            self.gathered = lists.gathering.then(|| {
+                Matched::listed(machine, watched, watched_for, |seen| seen.gathers).collect()
+            });
             if let Some(mut ranges) = ranges {
                 self.ranges_counted = Some(ranges.len());
                 ranges.truncate(MOST_COUNTED as usize);
@@ -2737,13 +2949,13 @@ impl Ran {
                     watched
                         .counts
                         .iter()
-                        .map(|place| Counted::of(place, watched.paged))
+                        .map(|place| Counted::of(machine, place))
                         .collect(),
                 );
             }
             return Ok(self);
         };
-        let written = write_lists(&mut file, watched, watched_for, ranges);
+        let written = write_lists(machine, &mut file, watched, watched_for, ranges);
         let file = file.finish(written).map_err(|problem| {
             format!(
                 "{problem}. The run still happened: it ran {} ticks, and the machine is at tick {} \
@@ -2781,72 +2993,82 @@ struct Written {
 
 #[derive(Serialize, JsonSchema)]
 struct Peeked {
-    /// The first address read, in hexadecimal after &: for `cpu.sp` or `cpu.pc`, the address the register held. Given with `address`.
+    /// The first address read, in hexadecimal after &: for `cpu.sp` or `cpu.pc`, the address the register held. Not given when read by location.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     address: Option<Hexadecimal>,
-    /// On a CPC, the ROM that held the first byte: `"lower"`, or `"upper N"`. Given with `address` when a ROM held it.
+    /// The first byte's location. Not given where its address can reach no other byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    rom: Option<String>,
-    /// The first byte's RAM address, in hexadecimal after &. Given with `ram`, and with `address` where it differs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The bytes, as pairs of hexadecimal digits.
     bytes: String,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Poked {
-    /// The first address written, as the processor writes it, in hexadecimal after &. Given with `address`.
+    /// The first address written, as the processor writes it, in hexadecimal after &. Not given when written by location.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     address: Option<Hexadecimal>,
-    /// The first byte's RAM address, in hexadecimal after &. Given with `ram`, and with `address` where it differs.
+    /// The first byte's location. Not given where its address can reach no other byte.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The number of bytes written.
     length: u16,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Found {
-    /// The addresses where matches start, in hexadecimal after &, lowest first: at most the first 256. With `ram`, addresses in the RAM.
-    addresses: Vec<Hexadecimal>,
-    /// The number of matches from the first address to `to`, listed or not.
-    count: usize,
-    /// The address of the first match not listed, in hexadecimal after &: search again from it, by `address` or `ram` as before and with the same `to`, for the rest. Not given when every match is listed.
+    /// The addresses where matches start, in hexadecimal after &, lowest first: at most the first 256. Given when searched by address.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    next: Option<Hexadecimal>,
+    addresses: Option<Vec<String>>,
+    /// The locations where matches start, lowest first: at most the first 256. Given when searched by location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = absent_not_null)]
+    locations: Option<Vec<String>>,
+    /// The number of matches from the first address or location to `to`, listed or not.
+    count: usize,
+    /// Where the first match not listed starts: search again from it, with the same `to`, for the rest. Not given when every match is listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = absent_not_null)]
+    next: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Compared {
     /// Each run of neighbouring bytes that differ, lowest first: at most the first 256 runs, holding at most 2048 bytes in all.
     differences: Vec<Difference>,
-    /// The number of bytes that differ from `ram` to `to`, listed or not.
+    /// The number of bytes that differ from `location` to `to`, listed or not.
     count: usize,
-    /// The address of the first differing byte not listed, in hexadecimal after &: compare again with it as `ram`, with the same `state` or `other` and `to`, for the rest. Not given when every difference is listed.
+    /// The location of the first differing byte not listed: compare again with it as `location`, with the same `state` or `other` and `to`, for the rest. Not given when every difference is listed.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    next: Option<Hexadecimal>,
+    next: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 struct Difference {
-    /// The first byte's address in the RAM, in hexadecimal after &.
-    ram: Hexadecimal,
+    /// The first byte's location.
+    location: String,
     /// The machine's bytes, as pairs of hexadecimal digits.
     bytes: String,
-    /// The bytes the state or the other machine holds at the same addresses, as pairs of hexadecimal digits.
+    /// The bytes the state or the other machine holds at the same locations, as pairs of hexadecimal digits.
     against: String,
 }
 
 impl Compared {
-    fn listed(ours: &[u8], theirs: &[u8], runs: &[Range<usize>]) -> Compared {
+    // The runs of offsets in `memory`, from `first`, at which the bytes differ.
+    fn listed(
+        memory: Memory,
+        first: u32,
+        ours: &[u8],
+        theirs: &[u8],
+        runs: &[Range<usize>],
+    ) -> Compared {
+        let at = |offset: usize| memory.at(first + offset as u32);
         let mut differences = Vec::new();
         let mut bytes = 0;
         let mut next = None;
@@ -2858,7 +3080,7 @@ impl Compared {
             }
             let end = run.end.min(run.start + room);
             differences.push(Difference {
-                ram: Hexadecimal::ram(run.start as u32),
+                location: at(run.start),
                 bytes: digit_pairs(&ours[run.start..end]),
                 against: digit_pairs(&theirs[run.start..end]),
             });
@@ -2871,7 +3093,7 @@ impl Compared {
         Compared {
             differences,
             count: runs.iter().map(ExactSizeIterator::len).sum(),
-            next: next.map(|address| Hexadecimal::ram(address as u32)),
+            next: next.map(at),
         }
     }
 }
@@ -2906,8 +3128,8 @@ struct Drawn {
     tick: u64,
     /// The layout the bytes were read in.
     reading: Reading,
-    /// The address in the RAM of the first byte read, in hexadecimal after &.
-    base: Hexadecimal,
+    /// The location of the first byte read.
+    base: String,
     /// The width in bytes.
     width: u32,
     /// The height in lines.
@@ -2928,14 +3150,14 @@ struct Drawn {
 
 #[derive(Serialize, JsonSchema)]
 struct Listed {
-    /// The instruction's address, as the processor reads it, in hexadecimal after &. Given with `address`.
+    /// The instruction's address, as the processor reads it, in hexadecimal after &. Not given when listed by location.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
     address: Option<Hexadecimal>,
-    /// The instruction's address in the RAM, in hexadecimal after &. Given with `ram`.
+    /// The instruction's location. Given when listed by location.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(transform = absent_not_null)]
-    ram: Option<Hexadecimal>,
+    location: Option<String>,
     /// The instruction's bytes, as pairs of hexadecimal digits.
     bytes: String,
     /// The instruction in Zilog's mnemonics, such as "LD HL,&1234"; or DEFW and the word after a CPC firmware restart, such as "DEFW &93FE".
@@ -2984,7 +3206,7 @@ fn screen_count(name: &str, value: Option<i64>, most: u32) -> Result<Option<u32>
         .transpose()
 }
 
-fn asked(request: &ScreenRequest) -> Result<Asked, String> {
+fn asked(machine: &Machine, request: &ScreenRequest) -> Result<Asked, String> {
     let mode = request
         .mode
         .map(|mode| {
@@ -3014,7 +3236,18 @@ fn asked(request: &ScreenRequest) -> Result<Asked, String> {
         .transpose()?;
     Ok(Asked {
         reading: request.reading.unwrap_or(Reading::Video),
-        base: request.base.as_ref().map(ram_address).transpose()?,
+        base: request
+            .base
+            .as_ref()
+            .map(|given| match location(machine, given) {
+                Ok((memory, offset)) if memory.first < FIRST_ROM_LOCATION => Ok(offset),
+                Ok(_) => Err(format!(
+                    "base {given} is in a ROM; screen reads the RAM, so give a location in ram, \
+                     such as \"ram &C000\""
+                )),
+                Err(problem) => Err(format!("base {problem}")),
+            })
+            .transpose()?,
         width: screen_count("width", request.width, MOST_WIDTH)?,
         height: screen_count("height", request.height, MOST_HEIGHT)?,
         rasters: screen_count("rasters", request.rasters, MOST_RASTERS)?,
@@ -3234,6 +3467,14 @@ impl Server {
             files,
             tick,
             crtc_type,
+            memories: machine
+                .memories()
+                .iter()
+                .map(|memory| MemoryHeld {
+                    name: memory.name.to_owned(),
+                    last: format!("&{:04X}", memory.size - 1),
+                })
+                .collect(),
         };
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
         let at = threads
@@ -3299,7 +3540,7 @@ impl Server {
     }
 
     /// Run a machine by `frames` or by `ticks`, exactly one, stopping where a condition matches (`until`), listing the matches (`gather`) or counting them by place (`count`). The answer gives the ticks run, the program counter and why the run stopped.
-    /// - A frame ends at the monitor's retrace, so a run that runs all its frames ends on a whole picture. A standard frame is 79872 ticks on a CPC (4 MHz) and 69888 on a Spectrum (3.5 MHz).
+    /// - A frame ends at the monitor's retrace, so a run that runs all its frames ends on a whole picture. A standard frame is 79872 ticks on a CPC (4 MHz), 69888 on a spectrum48 (3.5 MHz) and 70908 on a spectrumplus2 (3.5469 MHz).
     /// - A run ends between instructions, a few ticks past its target.
     /// - A run that reaches a HALT with interrupts disabled stops there: `"stopped": "halted"`. One that starts there runs as asked, halted.
     /// - A run cannot be cancelled: a client that stops waiting leaves it to run to its end.
@@ -3317,6 +3558,7 @@ impl Server {
         let (machine, orders) = self.thread(&request.handle)?;
         let most_ticks = u64::from(MOST_FRAMES) * machine.standard_frame();
         let watched_for = watched_for(
+            machine,
             request.until.as_ref(),
             request.gather.as_ref(),
             request.count.as_ref(),
@@ -3336,7 +3578,7 @@ impl Server {
             .map(machines::absolute)
             .transpose()?;
         let mut arguments = journaled(&request);
-        journal_conditions(&mut arguments, &watched_for);
+        journal_conditions(machine, &mut arguments, &watched_for);
         let gathering = request.gather.is_some();
         let counting = request.count.is_some();
         let (gather_last, count_by) = (request.gather_last, request.count_by);
@@ -3370,7 +3612,12 @@ impl Server {
                         ranging,
                         file,
                     };
-                    let ran = Ran::of(run, built, stopped).watched(&watched, &watched_for, lists);
+                    let ran = Ran::of(run, built, stopped).watched(
+                        machine,
+                        &watched,
+                        &watched_for,
+                        lists,
+                    );
                     built.record(tick, "run", arguments, None, wrote(&ran));
                     ran
                 })
@@ -3399,8 +3646,12 @@ impl Server {
                         ranging,
                         file,
                     };
-                    let ran =
-                        Ran::of(run, built, Stopped::Ticks).watched(&watched, &watched_for, lists);
+                    let ran = Ran::of(run, built, Stopped::Ticks).watched(
+                        machine,
+                        &watched,
+                        &watched_for,
+                        lists,
+                    );
                     built.record(tick, "run", arguments, None, wrote(&ran));
                     ran
                 })
@@ -3419,7 +3670,7 @@ impl Server {
 
     /// Call a routine as CALL would: push the program counter, jump to `address` and run until the routine returns. The answer has `run`'s form.
     /// - `values` are written first, as `set` writes them.
-    /// - Interrupts stay as they are. After a run by frames either machine's firmware is in its interrupt handler with interrupts disabled, so a routine called there runs without them unless it enables them.
+    /// - Interrupts stay as they are. After a run by frames a CPC's or a spectrum48's firmware is in its interrupt handler with interrupts disabled, so a routine called there runs without them unless it enables them; read `cpu.iff1` on a spectrumplus2.
     /// - A routine that has not returned when the call stops is left unfinished, and the next run goes on with it.
     /// - On a CPC an enabled ROM at `address` runs, not the RAM beneath it.
     #[tool(annotations(
@@ -3433,6 +3684,7 @@ impl Server {
         Parameters(mut request): Parameters<CallRequest>,
     ) -> Result<Json<Ran>, String> {
         let address = address(&request.address)?;
+        let (machine, orders) = self.thread(&request.handle)?;
         let frames = request.frames.unwrap_or(i64::from(MOST_FRAMES));
         let frames = u32::try_from(frames)
             .ok()
@@ -3444,6 +3696,7 @@ impl Server {
                 )
             })?;
         let watched_for = watched_for(
+            machine,
             request.until.as_ref(),
             request.gather.as_ref(),
             request.count.as_ref(),
@@ -3466,10 +3719,9 @@ impl Server {
         let ranging = count_by == Some(CountBy::Range);
         let mut arguments = journaled(&request);
         arguments["address"] = json!(Hexadecimal::address(address));
-        journal_conditions(&mut arguments, &watched_for);
+        journal_conditions(machine, &mut arguments, &watched_for);
         let values = request.values.unwrap_or_default();
         let path = request.path;
-        let (machine, orders) = self.thread(&request.handle)?;
         machine.watchable(&watched_for.conditions)?;
         let limit = 2 * u64::from(frames) * machine.standard_frame();
         let ran = Server::ask(&request.handle, orders, move |built| {
@@ -3496,7 +3748,7 @@ impl Server {
                 ranging,
                 file,
             };
-            let ran = Ran::of(run, built, stopped).watched(&watched, &watched_for, lists);
+            let ran = Ran::of(run, built, stopped).watched(machine, &watched, &watched_for, lists);
             built.record(tick, "call", arguments, None, wrote(&ran));
             ran
         })
@@ -3538,10 +3790,11 @@ impl Server {
     }
 
     /// Type text by pressing a machine's keys: each character's key, with any shift it needs, is held for 3 frames, then released for 3 on a CPC or 6 on a Spectrum. The answer has `run`'s form.
-    /// - From power-on, wait 78 frames on a CPC and 128 on a Spectrum before typing.
-    /// - The firmware decides what keys mean: on a Spectrum a letter at the K cursor is a keyword, so "j" is LOAD.
+    /// - From power-on, wait 78 frames on a CPC and 128 on a spectrum48 before typing.
+    /// - A spectrumplus2 starts in its menu. To reach 128 BASIC: run 89 frames, run 3 more with `keys` `["CAPS", "6"]` and 6 without, then type "\n", and run 18 frames more before typing at 128 BASIC.
+    /// - The firmware decides what keys mean: in 48K BASIC a letter at the K cursor is a keyword, so "j" is LOAD; 128 BASIC takes keywords spelt out.
     /// - A program that scans the keyboard itself sees the shift as one more key: type to it in lower case.
-    /// - A newline is RETURN on a CPC and ENTER on a Spectrum. On a CPC \t is TAB, \u001b ESC and \b DEL. Other keys are held with `run`'s `keys`.
+    /// - A newline is RETURN on a CPC and ENTER on a Spectrum. On a CPC \t is TAB, \u001b ESC and \b DEL; on a Spectrum \b is DELETE and \u001b BREAK. Other keys are held with `run`'s `keys`.
     /// - A program that reads the keyboard now and then loses keys typed in between: type a character at a time, with runs between.
     /// - To watch what a key does, hold it with `run`'s `keys` for 3 frames, as `type` does, and give the conditions there; a key held past the firmware's repeat delay is typed again.
     #[tool(
@@ -3661,8 +3914,8 @@ impl Server {
         }))
     }
 
-    /// Put a tape in a machine's deck: a .tzx on either machine, a .cdt on a CPC, a .tap on a Spectrum. The tape starts with 5.7 seconds, about 285 frames, of silent leader tape, less any silence the image starts with.
-    /// - Spectrum: PLAY is pressed now and stays pressed, so insert the tape just before the program loads. A tape that stops itself, as a multiload does, does not start again.
+    /// Put a tape in a machine's deck: a .tzx on any machine, a .cdt on a CPC, a .tap on a Spectrum. The tape starts with 5.7 seconds, about 285 frames, of silent leader tape, less any silence the image starts with.
+    /// - Spectrum: PLAY is pressed now and stays pressed, so insert the tape just before the program loads. A tape that stops itself, as a multiload does, does not start again. A .tzx's block &2A stops a spectrumplus2's tape only once the program has locked it in 48K mode.
     /// - CPC: the tape moves only while the cassette motor runs. A cpc664 or cpc6128 reads tapes after |TAPE. The firmware asks "Press PLAY then any key:" and waits for a key.
     #[tool(annotations(
         read_only_hint = false,
@@ -3702,10 +3955,11 @@ impl Server {
         }))
     }
 
-    /// Write a machine to a new snapshot file: a version 1 .sna for a CPC, a 48K .sna for a Spectrum. A snapshot holds less than a state file:
-    /// - No HALT, disc or tape.
+    /// Write a machine to a new snapshot file: a version 1 .sna for a CPC, a 48K .sna for a spectrum48, a 128K .sna for a spectrumplus2. A snapshot holds less than a state file:
+    /// - No disc or tape.
     /// - On a CPC, no disc controller, 6845 counters or CRTC type.
-    /// - On a Spectrum, the program counter is stored in the file in the 2 bytes below the stack pointer, in place of what they held.
+    /// - On a spectrumplus2, no PSG.
+    /// - On a spectrum48, the program counter is stored in the file in the 2 bytes below the stack pointer, in place of what they held.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
@@ -3716,8 +3970,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<SaveRequest>,
     ) -> Result<Json<Saved>, String> {
-        let (_, orders) = self.thread(&request.handle)?;
+        let (machine, orders) = self.thread(&request.handle)?;
         let path = machines::absolute(&request.path)?;
+        machine.takes_snapshot_path(&path)?;
         let handle = request.handle.clone();
         let (bytes, tick) = Server::ask(&request.handle, orders, |built| {
             Ok::<_, String>((built.snapshot_save()?, built.tick()))
@@ -3935,9 +4190,9 @@ impl Server {
     }
 
     /// Read a machine's registers and chips by path, a C expression on the emulator's `cpc_t` or `spectrum_t`, such as `crtc.registers[12]`. Fields keep their header names, and an enum gives its enumerator's name. The fields programs use most:
-    /// - Both machines: `cpu.a`, `cpu.f`, `cpu.b`, `cpu.c`, `cpu.d`, `cpu.e`, `cpu.h`, `cpu.l`, `cpu.ixh`, `cpu.ixl`, `cpu.iyh`, `cpu.iyl`, `cpu.sp`, `cpu.pc`, `cpu.i`, `cpu.r`, `cpu.im`, `cpu.iff1`, `cpu.iff2`, `cpu.halted`, the alternate pairs `cpu.af_`, `cpu.bc_`, `cpu.de_`, `cpu.hl_`; `keyboard.lines`, where a set bit is a key released; the beam's `monitor.beam_x` and `monitor.beam_y`.
+    /// - Every machine: `cpu.a`, `cpu.f`, `cpu.b`, `cpu.c`, `cpu.d`, `cpu.e`, `cpu.h`, `cpu.l`, `cpu.ixh`, `cpu.ixl`, `cpu.iyh`, `cpu.iyl`, `cpu.sp`, `cpu.pc`, `cpu.i`, `cpu.r`, `cpu.im`, `cpu.iff1`, `cpu.iff2`, `cpu.halted`, the alternate pairs `cpu.af_`, `cpu.bc_`, `cpu.de_`, `cpu.hl_`; `keyboard.lines`, where a set bit is a key released; the beam's `monitor.beam_x` and `monitor.beam_y`.
     /// - CPC: `crtc.registers`, `crtc.address_register`, `crtc.type`, and the counters `crtc.c0` (character), `crtc.c4` (row), `crtc.c9` (line in the row); `gate_array.mode`, `gate_array.pen`, `gate_array.inks` (the border at 16), `gate_array.lower_rom_enabled`, `gate_array.upper_rom_enabled`; `upper_rom_number`; `mmr`, a 6128's RAM configuration; `psg.registers`; `fdc.st0`, `fdc.c`, `fdc.h`, `fdc.r`, `fdc.n`.
-    /// - Spectrum: `ula.border`, and `ula.frame_tick`, the T-states since the frame's interrupt.
+    /// - Spectrum: `ula.border`, and `ula.frame_tick`, the T-states since the frame's interrupt; on a spectrumplus2, `bank_register`, the paging written to &7FFD, and `psg.registers`.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn inspect(
         &self,
@@ -3974,17 +4229,16 @@ impl Server {
         Ok(Json(Written { values: written }))
     }
 
-    /// Read a machine's memory by `address` or by `ram`. A run stops under whatever banking the program left, so on a CPC read a program's variables with `ram`. With `address` on a CPC, the answer gives `rom` or `ram` where the address alone does not say which memory held the first byte.
+    /// Read a machine's memory from an address, as the processor reads it now, or from a location, whatever is paged in. A run stops under whatever paging the program left, so on a CPC or a spectrumplus2 read a program's variables by location. `machine_open` lists the machine's memories.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn peek(
         &self,
         Parameters(request): Parameters<PeekRequest>,
     ) -> Result<Json<Peeked>, String> {
         let length = request.length.unwrap_or(1);
-        let (_, orders) = self.thread(&request.handle)?;
-        let (address, rom, ram, bytes) = match (&request.address, &request.ram) {
-            (Some(given), None) => {
-                let (start, address) = start(given)?;
+        let (machine, orders) = self.thread(&request.handle)?;
+        let (address, location, bytes) = match starting(machine, &request.address)? {
+            Starting::Processor(start, address) => {
                 let length = match start {
                     START_ADDRESS => span(address, length)?,
                     _ => bytes_asked(length)?,
@@ -3996,39 +4250,29 @@ impl Server {
                         (address, location, built.peek(address, length))
                     })
                     .await?;
-                let (rom, ram) =
-                    location.map_or((None, None), |location| holder(location, address));
-                (Some(Hexadecimal::address(address)), rom, ram, bytes)
+                let location = location_beside(machine, location, address, address, false);
+                (Some(Hexadecimal::address(address)), location, bytes)
             }
-            (None, Some(given)) => {
-                let ram = ram_address(given).map_err(|problem| format!("ram {problem}"))?;
+            Starting::Location(memory, offset) => {
                 let length = bytes_asked(length)?;
+                within(memory, offset, length.into())?;
                 let bytes = Server::ask(&request.handle, orders, move |built| {
-                    built.peek_ram(ram, length)
+                    built.memory_from(memory.first + offset)[..usize::from(length)].to_vec()
                 })
-                .await??;
-                (None, None, Some(Hexadecimal::ram(ram)), bytes)
-            }
-            _ => {
-                return Err(
-                    "give address or ram, exactly one: {\"address\": \"&C000\"} reads as the \
-                     processor does, through the banking and the ROMs, and {\"ram\": \
-                     \"&1C000\"} reads a CPC's RAM by its own addresses"
-                        .to_owned(),
-                );
+                .await?;
+                (None, Some(memory.at(offset)), bytes)
             }
         };
         Ok(Json(Peeked {
             address,
-            rom,
-            ram,
+            location,
             bytes: digit_pairs(&bytes),
         }))
     }
 
-    /// Search a machine's memory for bytes or text, read as `peek` reads it with `address` or `ram`. The answer lists the first 256 matches, which may overlap, and how many there are; `next` is where to go on.
+    /// Search a machine's memory for bytes or text, from an address as the processor reads it now, or from a location, whatever is paged in. The answer lists the first 256 matches, which may overlap, and how many there are; `next` is where to go on.
     /// - `bytes`: an address is stored low byte first, so `"6F 14"` finds the absolute references to &146F, by CALL, JP, LD or a table, but not relative jumps.
-    /// - `text`: also finds a string whose last character has bit 7 set, as many in both machines' ROMs do.
+    /// - `text`: also finds a string whose last character has bit 7 set, as many in the CPCs' and the Spectrums' ROMs do.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn find(
         &self,
@@ -4047,91 +4291,96 @@ impl Server {
             }
         };
         let (machine, orders) = self.thread(&request.handle)?;
-        let found: Vec<Hexadecimal> = match (&request.address, &request.ram) {
-            (_, None) => {
-                let first = request
-                    .address
-                    .as_ref()
-                    .map(address)
-                    .transpose()
-                    .map_err(|problem| format!("address {problem}"))?
-                    .unwrap_or(0);
-                let last = request
-                    .to
-                    .as_ref()
-                    .map(|to| {
-                        address(to).map_err(|problem| match ram_address(to) {
-                            Ok(ram) if machine.holds_ram(ram) => format!(
-                                "to {problem}; give ram to search a CPC's RAM by its own \
-                                 addresses"
-                            ),
-                            _ => format!("to {problem}"),
-                        })
-                    })
-                    .transpose()?
-                    .unwrap_or(0xFFFF);
-                Server::ask(&request.handle, orders, move |built| {
+        let parse = |given: Option<&Value>, named: &str| {
+            given
+                .map(|given| {
+                    address_or_location(machine, given)
+                        .map_err(|problem| format!("{named} {problem}"))
+                })
+                .transpose()
+        };
+        let first = parse(request.address.as_ref(), "address")?;
+        let last = parse(request.to.as_ref(), "to")?;
+        let (found, located): (Vec<String>, bool) = match (first, last) {
+            (
+                None | Some(AddressOrLocation::Address(_)),
+                None | Some(AddressOrLocation::Address(_)),
+            ) => {
+                let first = match first {
+                    Some(AddressOrLocation::Address(address)) => address,
+                    _ => 0,
+                };
+                let last = match last {
+                    Some(AddressOrLocation::Address(address)) => address,
+                    _ => 0xFFFF,
+                };
+                let found = Server::ask(&request.handle, orders, move |built| {
                     built.find(first, last, &pattern)
                 })
                 .await??
                 .into_iter()
-                .map(Hexadecimal::address)
-                .collect()
+                .map(|address| Hexadecimal::address(address).to_string())
+                .collect();
+                (found, false)
             }
-            (None, Some(given)) => {
-                let first = ram_address(given).map_err(|problem| format!("ram {problem}"))?;
-                let last = request
-                    .to
-                    .as_ref()
-                    .map(ram_address)
-                    .transpose()
-                    .map_err(|problem| format!("to {problem}"))?;
-                Server::ask(&request.handle, orders, move |built| {
-                    built.find_ram(first, last, &pattern)
+            _ => {
+                let located = |given: Option<AddressOrLocation>, named: &str| match given {
+                    None => Ok(None),
+                    Some(AddressOrLocation::Location(memory, offset)) => Ok(Some((memory, offset))),
+                    Some(AddressOrLocation::Address(_)) => Err(format!(
+                        "{named} is an address and the other end a location; give address and \
+                         to alike, both addresses or both locations in one memory"
+                    )),
+                };
+                let (memory, first, last) =
+                    location_range(located(first, "address")?, located(last, "to")?, "address")?;
+                let found = Server::ask(&request.handle, orders, move |built| {
+                    built.find_in(memory, first, last, &pattern)
                 })
-                .await??
+                .await?
                 .into_iter()
-                .map(Hexadecimal::ram)
-                .collect()
-            }
-            (Some(_), Some(_)) => {
-                return Err(
-                    "give address or ram, not both: {\"address\": \"&C000\"} searches as the \
-                     processor reads, through the banking and the ROMs, and {\"ram\": \
-                     \"&1C000\"} searches a CPC's RAM by its own addresses"
-                        .to_owned(),
-                );
+                .map(|offset| memory.at(offset))
+                .collect();
+                (found, true)
             }
         };
-        let next = found.get(MOST_FOUND).copied();
+        let next = found.get(MOST_FOUND).cloned();
         let count = found.len();
+        let listed: Vec<String> = found.into_iter().take(MOST_FOUND).collect();
         Ok(Json(Found {
-            addresses: found.into_iter().take(MOST_FOUND).collect(),
+            addresses: (!located).then(|| listed.clone()),
+            locations: located.then_some(listed),
             count,
             next,
         }))
     }
 
-    /// List the bytes where a CPC's RAM differs from a state kept from it, or from another CPC's RAM, by RAM address. A byte changed and changed back is no difference; a `write` condition finds every write. The answer lists at most 256 runs of differing bytes, 2048 bytes in all; `count` gives how many bytes differ, and `next` is where to go on. To compare with a state file, open it with `machine_open` and give its handle as `other`.
+    /// List the bytes where a machine's memory differs from a state kept from it, or from another machine's memory of the same name, by location, whatever is paged in. A byte changed and changed back is no difference; a `write` condition finds every write. The answer lists at most 256 runs of differing bytes, 2048 bytes in all; `count` gives how many bytes differ, and `next` is where to go on. To compare with a state file, open it with `machine_open` and give its handle as `other`.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn compare(
         &self,
         Parameters(request): Parameters<CompareRequest>,
     ) -> Result<Json<Compared>, String> {
-        let (_, orders) = self.thread(&request.handle)?;
-        let first = request
-            .ram
-            .as_ref()
-            .map(ram_address)
-            .transpose()
-            .map_err(|problem| format!("ram {problem}"))?
-            .unwrap_or(0);
-        let last = request
-            .to
-            .as_ref()
-            .map(ram_address)
-            .transpose()
-            .map_err(|problem| format!("to {problem}"))?;
+        let (machine, orders) = self.thread(&request.handle)?;
+        let parse = |given: Option<&Value>, named: &str| {
+            given
+                .map(|given| {
+                    location(machine, given).map_err(|problem| format!("{named} {problem}"))
+                })
+                .transpose()
+        };
+        let first = parse(request.location.as_ref(), "location")?;
+        let last = parse(request.to.as_ref(), "to")?;
+        let ram = machine.memory_named("ram").expect("every machine has RAM");
+        let memory = first.or(last).map_or(ram, |(memory, _)| memory);
+        if let (Some((memory, _)), Some((other, _))) = (first, last)
+            && memory.name != other.name
+        {
+            return Err(format!(
+                "location is in {} and to in {}; give both in one memory",
+                memory.name, other.name
+            ));
+        }
         let (ours, theirs) = match (request.state, request.other) {
             (Some(state), None) => {
                 {
@@ -4140,42 +4389,79 @@ impl Server {
                 }
                 Server::ask(&request.handle, orders, move |built| {
                     Ok::<_, String>((
-                        built.compared_ram()?.to_vec(),
-                        built.state_ram(&state)?.to_vec(),
+                        built.memory_from(memory.first).to_vec(),
+                        built.state_memory_from(&state, memory.first)?.to_vec(),
                     ))
                 })
                 .await??
             }
             (None, Some(other)) => {
-                let machine = self.thread(&other)?.0;
-                let ours = Server::ask(&request.handle, orders, |built| {
-                    built.compared_ram().map(<[u8]>::to_vec)
-                })
-                .await??;
-                let (_, orders) = self.thread(&other)?;
-                let theirs = Server::ask(&other, orders, |built| {
-                    built.compared_ram().map(<[u8]>::to_vec)
-                })
-                .await?
-                .map_err(|_| {
+                let other_machine = self.thread(&other)?.0;
+                if !machine.lays_out_like(other_machine) {
+                    return Err(format!(
+                        "other {other} is a {}, whose memory a location reaches otherwise than a \
+                         {}'s; give other a CPC to compare a CPC with, or a Spectrum of the same \
+                         model",
+                        other_machine.name, machine.name
+                    ));
+                }
+                let other_memory = other_machine.memory_named(memory.name).ok_or_else(|| {
                     format!(
-                        "other {other} is a {}; give other a CPC's handle",
-                        machine.name
+                        "other {other} is a {}, which has no {}; give other a machine that has \
+                         it",
+                        other_machine.name, memory.name
                     )
                 })?;
+                let ours = Server::ask(&request.handle, orders, move |built| {
+                    built.memory_from(memory.first).to_vec()
+                })
+                .await?;
+                let (_, orders) = self.thread(&other)?;
+                let theirs = Server::ask(&other, orders, move |built| {
+                    built.memory_from(other_memory.first).to_vec()
+                })
+                .await?;
                 (ours, theirs)
             }
             _ => {
                 return Err(
                     "give state or other, exactly one: {\"state\": \"state-1\"} compares with a \
                      state kept from this machine, and {\"other\": \"cpc6128-2\"} with another \
-                     CPC as it stands"
+                     machine as it stands"
                         .to_owned(),
                 );
             }
         };
-        let runs = machines::differences(&ours, &theirs, first, last)?;
-        Ok(Json(Compared::listed(&ours, &theirs, &runs)))
+        let held = ours.len().min(theirs.len()) as u32;
+        let end = if ours.len() == theirs.len() {
+            format!("the end of {}", memory.name)
+        } else {
+            format!("the end of the smaller {}", memory.name)
+        };
+        for (named, given) in [("location", first), ("to", last)] {
+            if let Some((_, offset)) = given.filter(|(_, offset)| *offset >= held) {
+                return Err(format!(
+                    "{named} {} is past {}, {end}; give a {named} of {} or below",
+                    memory.at(offset),
+                    memory.at(held - 1),
+                    memory.at(held - 1)
+                ));
+            }
+        }
+        let first = first.map_or(0, |(_, offset)| offset);
+        let last = last.map_or(held - 1, |(_, offset)| offset);
+        if last < first {
+            return Err(format!(
+                "to {} is below location {}; give a to of {} or above",
+                memory.at(last),
+                memory.at(first),
+                memory.at(first)
+            ));
+        }
+        let span = first as usize..=last as usize;
+        let (ours, theirs) = (&ours[span.clone()], &theirs[span]);
+        let runs = machines::differences(ours, theirs);
+        Ok(Json(Compared::listed(memory, first, ours, theirs, &runs)))
     }
 
     /// Take a screenshot: the picture the machine's monitor displays, as a PNG, 768 by 544 for a CPC and 352 by 264 for a Spectrum. A machine that has not run shows an unpainted picture: run 1 frame first. After a run that ran all its frames the picture is whole; otherwise the picture from the beam on is from the frame before, and `whole` says whether the beam is partway through it. Each pixel's palette index is the colour the machine sent: a CPC's hardware colour, 0 to 31, or a Spectrum's, 0 to 15.
@@ -4217,8 +4503,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<ScreenRequest>,
     ) -> Result<Pictured<Drawn>, String> {
-        let asked = asked(&request)?;
         let (machine, orders) = self.thread(&request.handle)?;
+        machine.takes_screens()?;
+        let asked = asked(machine, &request)?;
         let (screen, picture, tick) = Server::ask(&request.handle, orders, move |built| {
             let (screen, picture) = built.screen(&asked)?;
             Ok::<_, String>((screen, picture, built.tick()))
@@ -4229,7 +4516,10 @@ impl Server {
             machine: machine.name.to_owned(),
             tick,
             reading: screen.reading,
-            base: Hexadecimal::ram(screen.base),
+            base: machine
+                .memory_named("ram")
+                .expect("every machine has RAM")
+                .at(screen.base),
             width: screen.width,
             height: screen.height,
             rasters: (screen.reading == Reading::Video).then_some(screen.rasters),
@@ -4244,9 +4534,11 @@ impl Server {
         })
     }
 
-    /// Disassemble memory from `address`, as the processor reads it, or from `ram`, a CPC's RAM. Each instruction comes with its address, its bytes, and its text in Zilog's mnemonics, numbers in & hexadecimal. Data is disassembled as code. Undocumented instructions take names such as IXH, SLL and OUT (C),0.
+    /// Disassemble memory from an address, as the processor reads it now, or from a location, whatever is paged in. Each instruction comes with its address or location, its bytes, and its text in Zilog's mnemonics, numbers in & hexadecimal. Data is disassembled as code. Undocumented instructions take names such as IXH, SLL and OUT (C),0.
+    /// - From a location, the listing reads the memory as it lies, on from one bank into the next, and ends at the memory's end. A relative jump's target is its offset in the memory, or where it leaves the memory, `$` and its distance from the instruction: `JR $-&10`.
     /// - On a CPC, a jump or call to a firmware jumpblock entry gives the entry's name in SOFT 968, Amstrad's firmware manual: `CALL &BB18` is KM WAIT KEY.
     /// - On a CPC, the 2 bytes after the firmware's RST &08, &10, &18 and &28 are listed as `DEFW`, not counted in `instructions`, unless a program has replaced the restart.
+    /// - On a spectrumplus2, the 2 bytes after an RST &28 in ROM 0 are the address of the ROM 1 routine it calls, and are listed as instructions.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn disassemble(
         &self,
@@ -4264,45 +4556,33 @@ impl Server {
             })?;
         let most_bytes = usize::from(MOST_BYTES);
         let (machine, orders) = self.thread(&request.handle)?;
-        let (listed, in_ram) = match (&request.address, &request.ram) {
-            (Some(given), None) => {
-                let (start, address) = start(given)?;
-                let listed = Server::ask(&request.handle, orders, move |built| {
-                    let address = built.start(start, address);
-                    built.disassemble(address, instructions, most_bytes)
-                })
-                .await??;
-                (listed, false)
+        let starting = starting(machine, &request.address)?;
+        let listed = Server::ask(&request.handle, orders, move |built| match starting {
+            Starting::Processor(start, address) => {
+                let address = built.start(start, address);
+                built.disassemble(address, instructions, most_bytes)
             }
-            (None, Some(given)) => {
-                let ram = ram_address(given).map_err(|problem| format!("ram {problem}"))?;
-                let listed = Server::ask(&request.handle, orders, move |built| {
-                    built.disassemble_ram(ram, instructions, most_bytes)
-                })
-                .await??;
-                (listed, true)
+            Starting::Location(memory, offset) => {
+                built.disassemble_in(memory, offset, instructions, most_bytes)
             }
-            _ => {
-                return Err(
-                    "give address or ram, exactly one: {\"address\": \"&4000\"} disassembles as \
-                     the processor reads, through the banking and the ROMs, and {\"ram\": \
-                     \"&1C000\"} disassembles a CPC's RAM by its own addresses"
-                        .to_owned(),
-                );
-            }
-        };
+        })
+        .await??;
         Ok(Json(Disassembled {
             instructions: listed
                 .into_iter()
-                .map(|(address, bytes, instruction)| {
-                    let address = Hexadecimal::ram(address);
+                .map(|(at, bytes, instruction)| {
+                    let (address, location) = match starting {
+                        Starting::Processor(..) => (Some(Hexadecimal::address(at as u16)), None),
+                        Starting::Location(memory, _) => (None, Some(memory.at(at))),
+                    };
                     Listed {
-                        address: (!in_ram).then_some(address),
-                        ram: in_ram.then_some(address),
+                        address,
+                        location,
                         bytes: digit_pairs(&bytes),
                         text: instruction.text,
                         firmware: instruction
                             .target
+                            .and_then(|target| u16::try_from(target).ok())
                             .and_then(|target| machine.firmware_entry(target)),
                     }
                 })
@@ -4310,7 +4590,7 @@ impl Server {
         }))
     }
 
-    /// Write a machine's memory by `address` or by `ram`. With `address`, a write under a CPC's ROMs goes to the RAM beneath, and one into a Spectrum's ROM is lost.
+    /// Write a machine's memory from an address, as the processor writes it now, or from a location in the RAM, whatever is paged in. By address, a write under a CPC's ROMs goes to the RAM beneath, and one into a Spectrum's ROM is lost.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -4322,13 +4602,12 @@ impl Server {
         Parameters(request): Parameters<PokeRequest>,
     ) -> Result<Json<Poked>, String> {
         let bytes = bytes(&request.bytes)?;
-        let length = bytes.len();
-        let (_, orders) = self.thread(&request.handle)?;
+        let length = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+        let (machine, orders) = self.thread(&request.handle)?;
         let mut arguments = journaled(&request);
-        match (&request.address, &request.ram) {
-            (Some(given), None) => {
-                let address = address(given)?;
-                let length = span(address, i64::try_from(length).unwrap_or(i64::MAX))?;
+        match address_or_location(machine, &request.address)? {
+            AddressOrLocation::Address(address) => {
+                let length = span(address, length)?;
                 arguments["address"] = json!(Hexadecimal::address(address));
                 let location = Server::ask(&request.handle, orders, move |built| {
                     let location = built.locate(address, true);
@@ -4337,35 +4616,38 @@ impl Server {
                     location
                 })
                 .await?;
-                let (_, ram) = location.map_or((None, None), |location| holder(location, address));
                 Ok(Json(Poked {
                     address: Some(Hexadecimal::address(address)),
-                    ram,
+                    location: location_beside(machine, location, address, address, true),
                     length,
                 }))
             }
-            (None, Some(given)) => {
-                let ram = ram_address(given).map_err(|problem| format!("ram {problem}"))?;
-                let length = bytes_asked(i64::try_from(length).unwrap_or(i64::MAX))?;
-                arguments["ram"] = json!(Hexadecimal::ram(ram));
+            AddressOrLocation::Location(memory, offset) => {
+                if memory.first >= FIRST_ROM_LOCATION {
+                    let beneath = if machine.writes_reach(memory) {
+                        ""
+                    } else {
+                        ", or an address, which a CPC writes to the RAM beneath its ROMs"
+                    };
+                    return Err(format!(
+                        "{} is a ROM, which a write leaves as it was; give a location in ram{beneath}",
+                        memory.name
+                    ));
+                }
+                let length = bytes_asked(length)?;
+                within(memory, offset, length.into())?;
+                arguments["address"] = json!(memory.at(offset));
                 Server::ask(&request.handle, orders, move |built| {
-                    built.poke_ram(ram, &bytes)?;
+                    built.poke_location(memory.first + offset, &bytes);
                     built.record(built.tick(), "poke", arguments, None, None);
-                    Ok::<_, String>(())
                 })
-                .await??;
+                .await?;
                 Ok(Json(Poked {
                     address: None,
-                    ram: Some(Hexadecimal::ram(ram)),
+                    location: Some(memory.at(offset)),
                     length,
                 }))
             }
-            _ => Err(
-                "give address or ram, exactly one: {\"address\": \"&C000\"} writes as the \
-                 processor does, through the banking, and {\"ram\": \"&1C000\"} writes a CPC's \
-                 RAM by its own addresses"
-                    .to_owned(),
-            ),
         }
     }
 }
@@ -4461,7 +4743,7 @@ mod tests {
             .build(machine)
             .expect("a machine without a snapshot is always built");
         let gathering = json!([{ "write": 0, "to": "&FFFF" }]);
-        let watched_for = watched_for(None, Some(&gathering), None).expect("a gathering");
+        let watched_for = watched_for(machine, None, Some(&gathering), None).expect("a gathering");
         let watching = watching(&watched_for, gather_last, None, true);
         let (run, watched) = built.run(u32::MAX, TICKS, &watching, &[]);
         assert_eq!(watched.full, gather_last.is_none(), "{run:?}");

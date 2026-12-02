@@ -1,6 +1,6 @@
 # Colophon MCP
 
-An agent has no eyes on the glass and no fingers on the keys, and what it learns of a machine is what it asks for. This server is where it asks: it stands up an Amstrad CPC 464, 664 or 6128 or a ZX Spectrum 48K, runs it, stops it, types at it and reads and shows what it holds, over the [Model Context Protocol](https://modelcontextprotocol.io).
+An agent has no eyes on the glass and no fingers on the keys, and what it learns of a machine is what it asks for. This server is where it asks: it stands up an Amstrad CPC 464, 664 or 6128 or a ZX Spectrum 48K or +2, runs it, stops it, types at it and reads and shows what it holds, over the [Model Context Protocol](https://modelcontextprotocol.io).
 
 The package carries the server built for six platforms, Linux, macOS and Windows each on x86-64 and on 64-bit ARM, with the firmware it reads, and starts the server built for the platform it runs on. Claude Code and Codex are given it with:
 
