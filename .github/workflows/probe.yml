@@ -1,0 +1,111 @@
+name: Probe
+
+# A throwaway: why a CPC built on windows-11-arm reads RAM where its lower
+# ROM should be. 0.4.0 passed there on image 20261101.203 (Visual Studio
+# 18.11); c1690a8 against emulator 5824ed4 failed on 20261123.225 (18.12,
+# MSVC 14.52), while windows-2025 passed with the same MSVC.
+
+on:
+  push:
+    branches: ["probe-windows-arm64"]
+
+jobs:
+  # The core alone, compiled by cl at /O2 and at /Od and by clang-cl at /O2:
+  # no Rust, no bindgen, no bridge.
+  core-alone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc, emulator: main }
+          - { runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc, emulator: ddf77d22e44a3938c97ca0dab51ddf25c987d4e9 }
+          - { runner: windows-2025, arch: x64, target: x86_64-pc-windows-msvc, emulator: main }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: colophon-mcp
+
+      - uses: actions/checkout@v7
+        with:
+          repository: tulinmola/colophon-emulator
+          ref: ${{ matrix.emulator }}
+          path: colophon-emulator
+
+      - name: cl /O2
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          cl 2>&1 | findstr /C:"Version"
+          mkdir cl-O2
+          cl /nologo /O2 /W4 /I colophon-emulator\src colophon-mcp\.github\probe\power_on.c colophon-emulator\src\*.c /Focl-O2\ /Fecl-O2\power_on.exe > cl-O2\build.log 2>&1
+          type cl-O2\build.log
+          cl-O2\power_on.exe
+
+      - name: cl /Od
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          mkdir cl-Od
+          cl /nologo /Od /W4 /I colophon-emulator\src colophon-mcp\.github\probe\power_on.c colophon-emulator\src\*.c /Focl-Od\ /Fecl-Od\power_on.exe > cl-Od\build.log 2>&1
+          type cl-Od\build.log
+          cl-Od\power_on.exe
+
+      - name: clang-cl /O2
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          where clang-cl
+          clang-cl --target=${{ matrix.target }} --version
+          mkdir clang-O2
+          clang-cl --target=${{ matrix.target }} /nologo /O2 /W4 /I colophon-emulator\src colophon-mcp\.github\probe\power_on.c colophon-emulator\src\*.c /Foclang-O2\ /Feclang-O2\power_on.exe > clang-O2\build.log 2>&1
+          type clang-O2\build.log
+          clang-O2\power_on.exe
+
+  # The server's unit tests, which failed twelve times on windows-11-arm, three
+  # ways: 0.4.0 against its own core on today's image; today's code with the
+  # core unoptimised; today's code with the core compiled by clang-cl.
+  unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 0.4.0 and ddf77d2, mcp: v0.4.0, emulator: ddf77d22e44a3938c97ca0dab51ddf25c987d4e9, unoptimised: false, clang: false }
+          - { name: today at opt_level 0, mcp: "", emulator: main, unoptimised: true, clang: false }
+          - { name: today by clang-cl, mcp: "", emulator: main, unoptimised: false, clang: true }
+    name: unit-tests (${{ matrix.name }})
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: colophon-mcp
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.mcp }}
+          path: colophon-mcp
+
+      - uses: actions/checkout@v7
+        with:
+          repository: tulinmola/colophon-emulator
+          ref: ${{ matrix.emulator }}
+          path: colophon-emulator
+
+      - if: ${{ matrix.unoptimised }}
+        run: sed -i 's/\.opt_level(2)/.opt_level(0)/' build.rs && grep -n "opt_level" build.rs
+
+      - if: ${{ matrix.clang }}
+        run: |
+          clang-cl --version
+          echo "CC_aarch64_pc_windows_msvc=clang-cl" >> "$GITHUB_ENV"
+
+      - run: cargo test --lib --no-fail-fast
+
+      # bindgen's reading of the layout, beside the core-alone job's sizeof.
+      - if: ${{ !cancelled() }}
+        run: grep -h "Size of cpc_t\|cpc_t::gate_array\|cpc_t::lower_rom\"\|cpc_t::read_page" target/debug/build/colophon-mcp-*/out/*.rs | sort -u
