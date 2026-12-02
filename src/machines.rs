@@ -120,6 +120,46 @@ impl Memory {
     }
 }
 
+// A CPC's drive connectors, named as AMSDOS names the drives on them. A
+// machine starts with a one-headed drive on A and nothing on B
+// (cpc_connect_drive in colophon-emulator's cpc.h at 70f4f00).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
+pub enum Drive {
+    /// Connector A, where a cpc664's or cpc6128's own drive is.
+    A,
+    /// Connector B, where nothing is unless `machine_open`'s `drives` puts a drive there.
+    B,
+}
+
+impl Drive {
+    pub const ALL: [Drive; 2] = [Drive::A, Drive::B];
+
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+}
+
+// A drive put on a connector.
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DriveGiven {
+    /// A drive with 1 head reads only the first side of a double-sided image.
+    #[schemars(range(min = 1, max = 2))]
+    pub heads: u8,
+}
+
+// Drives as a journal and a request write them: each connector's name, then
+// the drive there.
+pub fn drives_written(drives: &[(Drive, u8)]) -> Value {
+    let written: Map<String, Value> = drives
+        .iter()
+        .map(|(drive, heads)| (format!("{drive:?}"), json!({ "heads": heads })))
+        .collect();
+    Value::Object(written)
+}
+
 const UNSCREENED: &str = "screen draws a CPC's memory only; use monitor for a Spectrum's picture";
 
 // The 6845 a CPC is built with where machine_open is given none: type 0, the
@@ -386,6 +426,8 @@ pub struct Parts {
 enum Memories {
     Cpc {
         crtc_type: u8,
+        // Each connector given a drive, and its heads.
+        drives: Vec<(u8, u8)>,
         ram: Box<[u8]>,
         lower_rom: Box<[u8; ROM_SIZE]>,
         basic: Box<[u8; ROM_SIZE]>,
@@ -403,6 +445,18 @@ enum Hardware {
     Spectrum(Spectrum),
 }
 
+// The drives a machine has, by their connectors, with their heads.
+fn drives_held(hardware: &Hardware) -> Vec<(Drive, u8)> {
+    match hardware {
+        Hardware::Cpc(cpc) => cpc
+            .drives()
+            .into_iter()
+            .map(|(connector, heads)| (Drive::ALL[usize::from(connector)], heads))
+            .collect(),
+        Hardware::Spectrum(_) => Vec::new(),
+    }
+}
+
 enum HardwareState {
     Cpc(CpcState),
     Spectrum(SpectrumState),
@@ -416,7 +470,7 @@ pub struct Entry {
     pub tick: u64,
     /// The tool called.
     pub tool: String,
-    /// The tool's arguments but the handle: addresses, ports, masks and conditions' `value` and `value_to` in hexadecimal after &, locations as a memory's name and an offset after &, registers as numbers, `when`'s bytes as capital pairs, `set`'s and `call`'s values as given, paths absolute, and a CPC's `crtc_type` whether given or not.
+    /// The tool's arguments but the handle: addresses, ports, masks and conditions' `value` and `value_to` in hexadecimal after &, locations as a memory's name and an offset after &, registers as numbers, `when`'s bytes as capital pairs, `set`'s and `call`'s values as given, paths absolute, a CPC's `crtc_type` whether given or not, and a cpc664's or cpc6128's `drives` as it was built, whether given or not.
     #[schemars(schema_with = "crate::server::values_schema")]
     pub arguments: Value,
     /// The snapshot, disc or tape the request read, with the SHA-256 of what it held.
@@ -605,11 +659,13 @@ fn rom<const SIZE: usize>(bytes: &[u8]) -> Box<[u8; SIZE]> {
 }
 
 impl Machine {
+    // Machine::takes_drives has checked the drives.
     pub fn parts(
         &self,
         roms: &Path,
         snapshot: Option<&Path>,
         crtc_type: Option<u8>,
+        drives: &BTreeMap<Drive, DriveGiven>,
     ) -> Result<Parts, String> {
         let mut files = Vec::new();
         let memories = match self.board {
@@ -628,6 +684,10 @@ impl Machine {
                 let (lower_rom, basic) = firmware.split_at(ROM_SIZE);
                 Memories::Cpc {
                     crtc_type: crtc_type.unwrap_or(DEFAULT_CRTC_TYPE),
+                    drives: drives
+                        .iter()
+                        .map(|(drive, given)| (drive.number(), given.heads))
+                        .collect(),
                     ram: vec![0; ram_size].into_boxed_slice(),
                     lower_rom: rom(lower_rom),
                     basic: rom(basic),
@@ -862,8 +922,8 @@ impl Machine {
             } => Ok(()),
             Board::Cpc { .. } => Err(format!(
                 "a {} is built without a disc interface, as the emulator's command line builds one \
-                 given no disc; use a cpc664 or a cpc6128 for discs, or tape_insert for its \
-                 tapes",
+                 given no disc or drive; use a cpc664 or a cpc6128 for discs, or tape_insert for \
+                 its tapes",
                 self.name
             )),
             Board::Spectrum { .. } => Err(format!(
@@ -871,6 +931,23 @@ impl Machine {
                  a Spectrum's tapes",
                 self.name
             )),
+        }
+    }
+
+    // Whether the machine takes the drives given, and what does if it does
+    // not: a CPC's drive has one head or two (cpc_connect_drive).
+    pub fn takes_drives(&self, drives: &BTreeMap<Drive, DriveGiven>) -> Result<(), String> {
+        self.takes_discs()?;
+        match drives
+            .iter()
+            .find(|(_, given)| !(1..=2).contains(&given.heads))
+        {
+            Some((drive, given)) => Err(format!(
+                "drives gives {drive:?} a drive of {} heads, and a CPC's drive has 1 or 2; give \
+                 one of those",
+                given.heads
+            )),
+            None => Ok(()),
         }
     }
 
@@ -1041,6 +1118,7 @@ impl Parts {
         let mut hardware = match self.memories {
             Memories::Cpc {
                 crtc_type,
+                drives,
                 ram,
                 lower_rom,
                 basic,
@@ -1053,7 +1131,18 @@ impl Parts {
                     cpc.fit_disc_interface(true);
                     cpc.set_upper_rom(7, amsdos);
                 }
-                Hardware::Cpc(cpc)
+                for (connector, heads) in drives {
+                    assert!(
+                        cpc.connect_drive(connector, heads),
+                        "a drive of {heads} heads"
+                    );
+                }
+                let hardware = Hardware::Cpc(cpc);
+                let drives = drives_held(&hardware);
+                if !drives.is_empty() {
+                    opening.arguments["drives"] = drives_written(&drives);
+                }
+                hardware
             }
             Memories::Spectrum { model, ram, rom } => {
                 Hardware::Spectrum(Spectrum::new(model, ram, rom))
@@ -1276,7 +1365,12 @@ impl Built {
         }
     }
 
-    // Machine::disc reads a file only for a machine that takes discs.
+    pub fn drives(&self) -> Vec<(Drive, u8)> {
+        drives_held(&self.hardware)
+    }
+
+    // Machine::disc reads a file only for a machine that takes discs, and the
+    // server asks drives() whether the connector has a drive.
     pub fn insert_disc(
         &mut self,
         drive: u8,
@@ -2227,7 +2321,7 @@ mod tests {
     fn build(name: &str, roms: &Roms) -> Built {
         let machine = named(name).expect("a machine of that name");
         machine
-            .parts(&roms.0, None, None)
+            .parts(&roms.0, None, None, &BTreeMap::new())
             .expect("its firmware is read")
             .build(machine)
             .expect("a machine without a snapshot is always built")
@@ -2459,9 +2553,10 @@ mod tests {
     #[test]
     fn missing_firmware_says_where_it_was_looked_for_and_how_to_fetch_it() {
         let roms = Roms::new(&[("cpc6128.rom", 0x8000, 0x61)]);
-        let Err(problem) = named("cpc6128")
-            .expect("the 6128")
-            .parts(&roms.0, None, None)
+        let Err(problem) =
+            named("cpc6128")
+                .expect("the 6128")
+                .parts(&roms.0, None, None, &BTreeMap::new())
         else {
             panic!("the 6128 is built without AMSDOS");
         };
@@ -2479,9 +2574,10 @@ mod tests {
     #[test]
     fn firmware_of_another_size_is_refused() {
         let roms = Roms::new(&[("spectrum48.rom", 0x8000, 0x48)]);
-        let Err(problem) = named("spectrum48")
-            .expect("the 48")
-            .parts(&roms.0, None, None)
+        let Err(problem) =
+            named("spectrum48")
+                .expect("the 48")
+                .parts(&roms.0, None, None, &BTreeMap::new())
         else {
             panic!("a 32K Spectrum ROM is taken");
         };

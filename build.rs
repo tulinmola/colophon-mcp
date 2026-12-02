@@ -3,8 +3,10 @@ use std::env;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use bindgen::callbacks::{DeriveInfo, ParseCallbacks};
+use bindgen::FieldVisibilityKind;
+use bindgen::callbacks::{DeriveInfo, FieldInfo, ParseCallbacks};
 
 #[path = "src/build_name.rs"]
 mod build_name;
@@ -51,9 +53,14 @@ fn c_files_in(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-// What a run did is answered as the bridge's header declares it.
+// What a run did is answered as the bridge's header declares it. A field C
+// declares as uintptr_t holds an address, as cpc_t's drives_wired_in holds
+// the machine's own, and bindgen renders it as an integer; it is noted here
+// by its struct and its name, and left out as a pointer is.
 #[derive(Debug)]
-struct Answered;
+struct Answered {
+    addresses: Arc<Mutex<BTreeSet<String>>>,
+}
 
 impl ParseCallbacks for Answered {
     // A comment's lines are the header's, and a description runs them on as
@@ -69,6 +76,17 @@ impl ParseCallbacks for Answered {
             Vec::new()
         }
     }
+
+    // bindgen tells this callback a field's C type; it changes no visibility.
+    fn field_visibility(&self, info: FieldInfo<'_>) -> Option<FieldVisibilityKind> {
+        if info.field_type_name == Some("uintptr_t") {
+            self.addresses
+                .lock()
+                .expect("bindgen panics nowhere holding the lock")
+                .insert(format!("{}.{}", info.type_name, info.field_name));
+        }
+        None
+    }
 }
 
 enum Kind {
@@ -81,6 +99,9 @@ enum Kind {
 
 struct Bindings {
     structures: BTreeMap<String, Vec<(String, syn::Type)>>,
+    // The fields C declares as uintptr_t, as struct.field, which Answered
+    // notes.
+    addresses: BTreeSet<String>,
     aliases: BTreeMap<String, syn::Type>,
     // Each C enum, as bindgen renders it: an alias of an integer, and a
     // constant for each enumerator, named for the enum and then for it.
@@ -97,10 +118,11 @@ fn last_name(path: &syn::TypePath) -> String {
 }
 
 impl Bindings {
-    fn read(source: &str) -> Bindings {
+    fn read(source: &str, addresses: BTreeSet<String>) -> Bindings {
         let file = syn::parse_file(source).expect("bindgen writes Rust");
         let mut bindings = Bindings {
             structures: BTreeMap::new(),
+            addresses,
             aliases: BTreeMap::new(),
             enumerators: BTreeMap::new(),
         };
@@ -233,7 +255,11 @@ fn generate(bindings: &Bindings) -> String {
                 "{structure}.{field} begins as bindgen's own fields do, which C does not have"
             );
             let named = c_name(field);
-            let kind = bindings.kind(&format!("{structure}.{named}"), ty);
+            let kind = if bindings.addresses.contains(&format!("{structure}.{field}")) {
+                Kind::Pointer
+            } else {
+                bindings.kind(&format!("{structure}.{named}"), ty)
+            };
             let mut element = &kind;
             while let Kind::Array(inner) = element {
                 element = inner;
@@ -386,6 +412,7 @@ fn main() {
         .compile("colophon_emulator");
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo names the output directory"));
+    let addresses = Arc::default();
     let bindings = bindgen::Builder::default()
         .header(bridge.join("mcp.h").display().to_string())
         .header(machine.join("cpc_snapshot.h").display().to_string())
@@ -399,7 +426,9 @@ fn main() {
         .clang_arg("-fparse-all-comments")
         .rust_edition(bindgen::RustEdition::Edition2024)
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
-        .parse_callbacks(Box::new(Answered))
+        .parse_callbacks(Box::new(Answered {
+            addresses: Arc::clone(&addresses),
+        }))
         // A copy of a machine would share its buffers, and a CPC's controller,
         // copied alone or with its CPC, would point at the drives of the one
         // it was copied from.
@@ -414,6 +443,13 @@ fn main() {
         .expect("bindgen reads the bridge's header")
         .to_string();
     fs::write(out.join("emulator.rs"), &bindings).expect("the bindings are written");
-    fs::write(out.join("fields.rs"), generate(&Bindings::read(&bindings)))
-        .expect("the fields are written");
+    let addresses = addresses
+        .lock()
+        .expect("bindgen panics nowhere holding the lock")
+        .clone();
+    fs::write(
+        out.join("fields.rs"),
+        generate(&Bindings::read(&bindings, addresses)),
+    )
+    .expect("the fields are written");
 }

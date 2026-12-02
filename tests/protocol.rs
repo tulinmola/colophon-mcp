@@ -294,7 +294,12 @@ impl Session {
     }
 
     fn open(&mut self, machine: &str) -> String {
-        let standing = self.answer("machine_open", json!({ "machine": machine }));
+        self.open_with(machine, json!({}))
+    }
+
+    fn open_with(&mut self, machine: &str, mut arguments: Value) -> String {
+        arguments["machine"] = json!(machine);
+        let standing = self.answer("machine_open", arguments);
         assert_eq!(standing["machine"], machine, "{standing}");
         standing["handle"].as_str().expect("a handle").to_owned()
     }
@@ -1824,6 +1829,11 @@ fn inspect_reads_the_whole_machine_or_the_part_a_path_names() {
     assert_eq!(machine["fdc"]["phase"], "UPD765_PHASE_IDLE");
     assert_eq!(machine["crtc"]["registers"][12], 0x2C);
     assert!(machine.get("ram").is_none(), "pointers are left out");
+    assert!(
+        machine.get("drives_wired_in").is_none(),
+        "and so is an address held as a number"
+    );
+    assert_eq!(machine["drive_connected"], json!([true, false]));
     assert_eq!(session.inspect(&handle, "crtc.registers[12]"), 0x2C);
     // "AF and SP are always set to FFFFh after a reset": Sean Young, "The
     // Undocumented Z80 Documented", 2.4, http://www.z80.info/zip/z80-documented.pdf
@@ -2357,6 +2367,115 @@ fn machine_open_lists_the_memories_a_location_names() {
         let opened = session.answer("machine_open", json!({ "machine": machine }));
         assert_eq!(opened["memories"], memories, "{machine}");
     }
+}
+
+// A cpc664 or a cpc6128 has its own one-headed drive on connector A and
+// nothing on B, as cpc_connect_drive in colophon-emulator's cpc.h at 70f4f00
+// says, and machine_open puts a drive on either connector in place of what
+// is there. Its answer, its journal and the machine's own fields agree.
+#[test]
+fn machine_open_puts_the_drives_given_on_their_connectors() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    let one_on_a = json!([{ "name": "A", "heads": 1 }]);
+    for (machine, given, drives) in [
+        ("cpc6128", None, one_on_a.clone()),
+        ("cpc664", None, one_on_a),
+        (
+            "cpc6128",
+            Some(json!({ "B": { "heads": 2 } })),
+            json!([{ "name": "A", "heads": 1 }, { "name": "B", "heads": 2 }]),
+        ),
+        (
+            "cpc664",
+            Some(json!({ "B": { "heads": 1 }, "A": { "heads": 2 } })),
+            json!([{ "name": "A", "heads": 2 }, { "name": "B", "heads": 1 }]),
+        ),
+        ("cpc464", None, json!([])),
+        ("spectrum48", None, json!([])),
+        ("spectrumplus2", None, json!([])),
+    ] {
+        let mut arguments = json!({ "machine": machine });
+        if let Some(given) = given {
+            arguments["drives"] = given;
+        }
+        let opened = session.answer("machine_open", arguments);
+        assert_eq!(opened["drives"], drives, "{machine}");
+        let handle = opened["handle"].as_str().unwrap().to_owned();
+        let journal = session.answer("journal", json!({ "handle": handle }));
+        let journaled = &journal["entries"][0]["arguments"]["drives"];
+        let drives = drives.as_array().unwrap();
+        if drives.is_empty() {
+            assert!(journaled.is_null(), "{machine}: {journaled}");
+            continue;
+        }
+        let mut connected = [false, false];
+        for drive in drives {
+            let name = drive["name"].as_str().unwrap();
+            assert_eq!(journaled[name]["heads"], drive["heads"], "{machine}");
+            let connector = usize::from(name == "B");
+            connected[connector] = true;
+            assert_eq!(
+                session.inspect(&handle, &format!("drives[{connector}].heads")),
+                drive["heads"]
+            );
+        }
+        assert_eq!(journaled.as_object().unwrap().len(), drives.len());
+        assert_eq!(
+            session.inspect(&handle, "drive_connected"),
+            json!(connected)
+        );
+    }
+    let refused =
+        |session: &mut Session, arguments: Value| session.refusal("machine_open", arguments);
+    assert_eq!(
+        refused(
+            &mut session,
+            json!({ "machine": "cpc464", "drives": { "A": { "heads": 1 } } })
+        ),
+        "a cpc464 is built without a disc interface, as the emulator's command line builds one \
+         given no disc or drive; use a cpc664 or a cpc6128 for discs, or tape_insert for its \
+         tapes"
+    );
+    assert_eq!(
+        refused(
+            &mut session,
+            json!({ "machine": "spectrum48", "drives": {} })
+        ),
+        "a spectrum48 has no disc drive; use a cpc664 or a cpc6128 for discs, and tape_insert for \
+         a Spectrum's tapes"
+    );
+    for heads in [0, 3] {
+        assert_eq!(
+            refused(
+                &mut session,
+                json!({ "machine": "cpc6128", "drives": { "B": { "heads": heads } } })
+            ),
+            format!(
+                "drives gives B a drive of {heads} heads, and a CPC's drive has 1 or 2; give one \
+                 of those"
+            )
+        );
+    }
+    assert_eq!(
+        refused(
+            &mut session,
+            json!({
+                "machine": "cpc6128",
+                "drives": { "B": { "heads": 2 } },
+                "state": roms.0.join("kept.state"),
+            })
+        ),
+        "give drives or state, not both: a state file opens with the drives it was kept with"
+    );
+    let unknown = refused(
+        &mut session,
+        json!({ "machine": "cpc6128", "drives": { "C": { "heads": 1 } } }),
+    );
+    assert!(
+        unknown.contains("`A`") && unknown.contains("`B`"),
+        "{unknown}"
+    );
 }
 
 // The RAM written by location, as peek reads it, whatever is paged in: a
@@ -10299,7 +10418,7 @@ fn a_disc_goes_into_a_cpcs_drive_named_by_its_hash() {
     let disc = blank_data_disc();
     let path = roms.write("blank.dsk", &disc);
     let mut session = Session::start(&roms);
-    let handle = session.open("cpc6128");
+    let handle = session.open_with("cpc6128", json!({ "drives": { "B": { "heads": 2 } } }));
     session.run(&handle, json!({ "ticks": 100 }));
     let tick = session.run(&handle, json!({ "ticks": 1 }))["tick"].clone();
     for (drive, asked) in [("A", None), ("B", Some("B")), ("A", Some("A"))] {
@@ -10424,10 +10543,18 @@ fn a_disc_is_refused_where_it_cannot_go_with_what_would_take_it() {
     assert_eq!(
         refusal(&mut session, &cpc464, &not_a_disc, "A"),
         "a cpc464 is built without a disc interface, as the emulator's command line builds one \
-         given no disc; use a cpc664 or a cpc6128 for discs, or tape_insert for its tapes"
+         given no disc or drive; use a cpc664 or a cpc6128 for discs, or tape_insert for its \
+         tapes"
     );
     assert_eq!(
         refusal(&mut session, &cpc6128, &not_a_disc, "B"),
+        format!(
+            "{cpc6128} has no drive on B, only on A; a machine opened with \"drives\": \
+             {{\"B\": {{\"heads\": 1}}}}, or 2 heads for a double-sided image, has one there"
+        )
+    );
+    assert_eq!(
+        refusal(&mut session, &cpc6128, &not_a_disc, "A"),
         format!(
             "{}: the image does not begin like a disc image; a disc is a DSK image, of the \
              original or the extended layout",
@@ -10469,7 +10596,7 @@ fn a_disc_is_saved_to_a_new_file_as_its_drive_holds_it() {
     let roms = Roms::all();
     let blank = roms.write("blank.dsk", &blank_data_disc());
     let mut session = Session::start(&roms);
-    let handle = session.open("cpc6128");
+    let handle = session.open_with("cpc6128", json!({ "drives": { "B": { "heads": 2 } } }));
     session.answer("disc_insert", json!({ "handle": handle, "path": blank }));
     let tick = session.run(&handle, json!({ "ticks": 100 }))["tick"].clone();
     let first = roms.0.join("first.dsk");
@@ -10522,12 +10649,21 @@ fn a_disc_is_saved_only_from_a_drive_that_holds_one_and_to_no_file_there_is() {
     assert_eq!(
         refusal(&mut session, &cpc464, &fresh, "A"),
         "a cpc464 is built without a disc interface, as the emulator's command line builds one \
-         given no disc; use a cpc664 or a cpc6128 for discs, or tape_insert for its tapes"
+         given no disc or drive; use a cpc664 or a cpc6128 for discs, or tape_insert for its \
+         tapes"
     );
     session.answer("disc_insert", json!({ "handle": cpc6128, "path": blank }));
     assert_eq!(
         refusal(&mut session, &cpc6128, &fresh, "B"),
-        format!("{cpc6128}'s drive B holds no disc; put one in with disc_insert")
+        format!(
+            "{cpc6128} has no drive on B, only on A; a machine opened with \"drives\": \
+             {{\"B\": {{\"heads\": 1}}}}, or 2 heads for a double-sided image, has one there"
+        )
+    );
+    let two_drives = session.open_with("cpc6128", json!({ "drives": { "B": { "heads": 2 } } }));
+    assert_eq!(
+        refusal(&mut session, &two_drives, &fresh, "B"),
+        format!("{two_drives}'s drive B holds no disc; put one in with disc_insert")
     );
     assert_eq!(
         refusal(&mut session, &cpc6128, &taken, "A"),
@@ -11431,10 +11567,17 @@ fn a_machine_stood_up_from_its_state_file_stands_as_kept_and_runs_on_alike() {
     let mut another = Session::start(&roms);
     let spectrum = session.open_from("spectrum48", &snapshot);
     session.set(&spectrum, json!({ "cpu.pc": 0 }));
-    let opened = session.answer("machine_open", json!({ "machine": "cpc6128" }));
+    let opened = session.answer(
+        "machine_open",
+        json!({ "machine": "cpc6128", "drives": { "B": { "heads": 2 } } }),
+    );
     assert_eq!(opened["tick"], 0);
     let cpc = opened["handle"].as_str().unwrap().to_owned();
-    for (machine, handle) in [("spectrum48", spectrum), ("cpc6128", cpc)] {
+    let two_drives = json!([{ "name": "A", "heads": 1 }, { "name": "B", "heads": 2 }]);
+    for (machine, handle, drives) in [
+        ("spectrum48", spectrum, json!([])),
+        ("cpc6128", cpc, two_drives),
+    ] {
         session.poke(&handle, json!("&9000"), "AA");
         let ran = session.run(&handle, json!({ "frames": 3 }));
         let state = keep(&mut session, &handle);
@@ -11464,6 +11607,7 @@ fn a_machine_stood_up_from_its_state_file_stands_as_kept_and_runs_on_alike() {
         files.push(json!({ "path": path, "sha256": saved["sha256"] }));
         assert_eq!(opened["tick"], ran["tick"]);
         assert_eq!(opened["files"], json!(files));
+        assert_eq!(opened["drives"], drives, "{machine}");
         assert!(everything(&mut another, &read) == kept, "{machine}");
         let read_journal = another.answer("journal", json!({ "handle": read }));
         for part in ["build", "files", "count", "entries"] {
@@ -11765,7 +11909,9 @@ fn a_state_file_opens_only_as_written_by_this_build_on_its_firmware() {
         ),
         (
             &|heading: &mut Value| heading["hardware"]["fdc.drive"] = json!(2),
-            "fdc.drive is 2, which is not a unit with a drive wired to it".to_owned(),
+            "fdc.drive is 2, where a state file gives whether a command has chosen its drive, \
+             true or false"
+                .to_owned(),
         ),
         (
             &|heading: &mut Value| {
@@ -11893,7 +12039,7 @@ fn the_journal_made_again_makes_the_machine_again() {
     let mut session = Session::start(&roms);
     let opened = session.answer(
         "machine_open",
-        json!({ "machine": "cpc6128", "crtc_type": 1 }),
+        json!({ "machine": "cpc6128", "crtc_type": 1, "drives": { "B": { "heads": 2 } } }),
     );
     let handle = opened["handle"].as_str().unwrap().to_owned();
     let ask = |session: &mut Session, handle: &str, tool: &str, arguments: &Value| {
@@ -11903,7 +12049,11 @@ fn the_journal_made_again_makes_the_machine_again() {
     };
     let mut asked = vec![(
         json!("machine_open"),
-        json!({ "machine": "cpc6128", "crtc_type": 1 }),
+        json!({
+            "machine": "cpc6128",
+            "crtc_type": 1,
+            "drives": { "A": { "heads": 1 }, "B": { "heads": 2 } },
+        }),
         json!(0),
     )];
     let mut now = json!(0);
@@ -14140,7 +14290,9 @@ fn amsdos_catalogues_what_is_saved_to_a_disc_and_the_file_is_never_written() {
     let not_a_disc = scratch.write("not.dsk", &[0; 512]);
     let mut session = Session::reading(&firmware());
     for (machine, drive) in [("cpc6128", "A"), ("cpc664", "B")] {
-        let handle = session.open(machine);
+        let mut drives = json!({});
+        drives[drive] = json!({ "heads": 1 });
+        let handle = session.open_with(machine, json!({ "drives": drives }));
         session.run(&handle, json!({ "ticks": 78 * CPC_FRAME_TICKS }));
         let font = cpc_font(&mut session, &handle, machine);
         let given = |path: &Path| json!({ "handle": handle, "path": path, "drive": drive });

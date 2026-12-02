@@ -409,15 +409,16 @@ mod tests {
         every_value_reads_back_alone(spectrum().machine());
     }
 
-    // What the headers hold by pointer, and nothing else, is left out:
-    // cpc.h, crtc.h, spectrum.h, monitor.h, upd765.h, drive.h, floppy.h,
-    // tape.h and tzx.h, whose reader asks its machine by a function and keeps
-    // what it asks about.
+    // What the headers hold by pointer or as an address, and nothing else, is
+    // left out: cpc.h, crtc.h, spectrum.h, monitor.h, upd765.h, drive.h,
+    // floppy.h, tape.h and tzx.h, whose reader asks its machine by a function
+    // and keeps what it asks about.
     #[test]
     fn only_pointers_are_left_out() {
         assert_eq!(
             POINTERS,
             [
+                "cpc_t.drives_wired_in",
                 "cpc_t.lower_rom",
                 "cpc_t.ram",
                 "cpc_t.read_page",

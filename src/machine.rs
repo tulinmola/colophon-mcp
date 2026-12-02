@@ -15,7 +15,7 @@ use crate::emulator::{
     FLOPPY_MAX_CYLINDERS, FLOPPY_MAX_SIDES, MCP_KINDS, SPECTRUM_48K_RASTER_HEIGHT,
     SPECTRUM_48K_RASTER_WIDTH, SPECTRUM_48K_ROM_SIZE, SPECTRUM_PLUS2_RASTER_HEIGHT,
     SPECTRUM_PLUS2_RASTER_WIDTH, SPECTRUM_PLUS2_ROM_SIZE, SPECTRUM_RAM_16K, SPECTRUM_RAM_48K,
-    SPECTRUM_RAM_128K, SPECTRUM_SNAPSHOT_SZX_SCRATCH_SIZE, ULA_SAMPLES_PER_TICK,
+    SPECTRUM_RAM_128K, SPECTRUM_SNAPSHOT_SZX_SCRATCH_SIZE, ULA_SAMPLES_PER_TICK, cpc_connect_drive,
     cpc_connect_monitor, cpc_fit_disc_interface, cpc_init, cpc_insert_disc, cpc_insert_tape,
     cpc_peek, cpc_poke, cpc_remap, cpc_set_upper_rom, cpc_snapshot_load, cpc_snapshot_save,
     cpc_snapshot_size, cpc_t, dsk_read, dsk_write, floppy_give_room, floppy_t,
@@ -701,16 +701,6 @@ impl CpcState {
 
     pub fn filed(&self) -> Filed<'_> {
         let machine = &*self.machine;
-        let drive = machine.fdc.drive;
-        let unit = machine
-            .fdc
-            .drives
-            .iter()
-            .position(|wired| !drive.is_null() && *wired == drive);
-        assert!(
-            drive.is_null() || unit.is_some(),
-            "fdc.drive points at a drive the controller has not wired"
-        );
         let mut buffers: Vec<&[u8]> = vec![&self.ram, &self.framebuffer];
         let mut discs = Vec::new();
         for disc in &self.discs {
@@ -725,7 +715,7 @@ impl CpcState {
         let (tape, reader) = filed_tape(self.tape.as_ref(), &mut buffers);
         let mut fields = Map::new();
         fields.insert("cpc_t".to_owned(), machine.encode());
-        fields.insert("fdc.drive".to_owned(), json!(unit));
+        fields.insert("fdc.drive".to_owned(), json!(!machine.fdc.drive.is_null()));
         fields.insert("discs".to_owned(), Value::from(discs));
         fields.insert("tape".to_owned(), tape);
         fields.insert("reader".to_owned(), reader);
@@ -842,6 +832,27 @@ impl Cpc {
     pub fn fit_disc_interface(&mut self, fitted: bool) {
         // SAFETY: the machine stands where it was built.
         unsafe { cpc_fit_disc_interface(self.machine.as_ptr(), fitted) };
+    }
+
+    // A machine is given its drives before its discs, so no disc goes with
+    // the drive a new one replaces.
+    pub fn connect_drive(&mut self, connector: u8, heads: u8) -> bool {
+        assert!(self.discs[usize::from(connector & 0x01)].is_none());
+        // SAFETY: the machine stands where it was built.
+        unsafe { cpc_connect_drive(self.machine.as_ptr(), connector, heads) }
+    }
+
+    // Each connector of the disc interface that has a drive on it, 0 for A
+    // and 1 for B, with the drive's heads; none where no interface is fitted.
+    pub fn drives(&self) -> Vec<(u8, u8)> {
+        let machine = self.machine();
+        if !machine.disc_interface {
+            return Vec::new();
+        }
+        (0..2)
+            .filter(|&connector| machine.drive_connected[usize::from(connector)])
+            .map(|connector| (connector, machine.drives[usize::from(connector)].heads))
+            .collect()
     }
 
     pub fn run(&mut self, frames: u32, limit: u64, watch: Option<&mut Watch>) -> Run {
@@ -961,9 +972,10 @@ impl Cpc {
     }
 
     // Reads the image onto a medium of its own, with room to format every
-    // track again, and puts it in drive 0 or 1 in place of the disc there,
-    // which is freed once neither the drive nor any state holds it. A refused
-    // image leaves the drive as it was.
+    // track again, and puts it in the drive on connector 0 or 1, which must be
+    // one drives() lists, in place of the disc there, which is freed once
+    // neither the drive nor any state holds it. A refused image leaves the
+    // drive as it was.
     pub fn insert_disc(
         &mut self,
         drive: u8,
@@ -994,11 +1006,12 @@ impl Cpc {
         // SAFETY: the room given is as far as the image's buffer reaches, the
         // medium is in no drive yet as its tab is set, and it is held beside
         // the machine for as long as the drive or a state holds it.
-        unsafe {
+        let inserted = unsafe {
             floppy_give_room(floppy.as_ptr(), length + FORMAT_ROOM);
             (*floppy.as_ptr()).write_protected = write_protected;
-            cpc_insert_disc(self.machine.as_ptr(), drive, floppy.as_ptr());
-        }
+            cpc_insert_disc(self.machine.as_ptr(), drive, floppy.as_ptr())
+        };
+        assert!(inserted, "connector {drive} has no drive");
         self.discs[usize::from(drive)] = Some(Rc::new(Disc::new(floppy, image)));
         Ok(())
     }
@@ -1094,16 +1107,22 @@ impl Cpc {
         // SAFETY: as for a copy set writes to.
         let mut written = unsafe { std::ptr::read(self.machine()) };
         set_whole(&mut written, field(fields, "cpc_t")?, "cpc_t")?;
+        // A command's drive is the one on the connector its unit reaches, the
+        // interface leaving US1 unconnected, and stays the command's once a
+        // host takes the drive off (wire_drives in colophon-emulator's cpc.c
+        // at 70f4f00, which cpc_remap runs).
         written.fdc.drive = match field(fields, "fdc.drive")? {
-            Value::Null => std::ptr::null_mut(),
-            unit => unit
-                .as_u64()
-                .and_then(|unit| written.fdc.drives.get(usize::try_from(unit).ok()?))
-                .copied()
-                .filter(|drive| !drive.is_null())
-                .ok_or_else(|| {
-                    format!("fdc.drive is {unit}, which is not a unit with a drive wired to it")
-                })?,
+            Value::Bool(false) => std::ptr::null_mut(),
+            // SAFETY: only the address is taken.
+            Value::Bool(true) => unsafe {
+                &raw mut (*self.machine.as_ptr()).drives[usize::from(written.fdc.unit & 0x01)]
+            },
+            given => {
+                return Err(format!(
+                    "fdc.drive is {given}, where a state file gives whether a command has chosen \
+                     its drive, true or false"
+                ));
+            }
         };
         let ram = buffers.take(self.ram().len(), "the RAM")?;
         let framebuffer = buffers.take(self.framebuffer().len(), "the picture")?;
@@ -2358,7 +2377,7 @@ mod tests {
         cpc.set_upper_rom(7, rom(&[], HALT));
         // SAFETY: the disc outlives the machine, which the caller holds it
         // beside.
-        unsafe { cpc_insert_disc(cpc.machine_mut(), 0, &mut *disc.floppy) };
+        assert!(unsafe { cpc_insert_disc(cpc.machine_mut(), 0, &mut *disc.floppy) });
         if !before_any_command {
             cpc.run(3, 8 * CPC_STANDARD_FRAME_TICKS, None);
             cpc.run(u32::MAX, CPC_STANDARD_FRAME_TICKS * 3 / 4, None);
@@ -3317,10 +3336,11 @@ mod tests {
         spectrum_48k(vec![0; 0x8000].into_boxed_slice(), rom(&[], HALT));
     }
 
-    // Every pointer the headers hold, and how a machine read from a state file
-    // comes by it, since the file holds none. A pointer the core gains fails
-    // this until a state file comes by it too.
-    const POINTED_AGAIN: [&str; 20] = [
+    // Every pointer the headers hold, and every address held as a number, and
+    // how a machine read from a state file comes by it, since the file holds
+    // none. A pointer the core gains fails this until a state file comes by it
+    // too.
+    const POINTED_AGAIN: [&str; 21] = [
         // The machine's own, as it was built: cpc_tick points the 6845 at its
         // rooms on every tick, and the chip points a room at them before it
         // takes the room back.
@@ -3331,10 +3351,11 @@ mod tests {
         "monitor_t.framebuffer",
         "spectrum_t.ram",
         "spectrum_t.rom",
-        "upd765_t.drives",
-        // Worked out again by cpc_remap.
+        // Worked out again by cpc_remap, the drives from drive_connected.
+        "cpc_t.drives_wired_in",
         "cpc_t.read_page",
         "cpc_t.write_page",
+        "upd765_t.drives",
         // Set as the file says: Cpc::state_file_load and
         // Spectrum::state_file_load.
         "cpc_t.tape",
@@ -3382,7 +3403,7 @@ mod tests {
         let ticks = kept.run(3, 8 * CPC_STANDARD_FRAME_TICKS, None).ticks
             + kept.run(u32::MAX, CPC_STANDARD_FRAME_TICKS / 3, None).ticks;
         let (fields, bytes) = through_a_file(kept.state().filed());
-        assert_eq!(fields["fdc.drive"], 0);
+        assert_eq!(fields["fdc.drive"], true);
         let mut read = build();
         read.state_file_load(&fields, ticks, &mut Buffers::new(&bytes))
             .unwrap();
@@ -3401,6 +3422,64 @@ mod tests {
             kept.run(1, 2 * CPC_STANDARD_FRAME_TICKS, None);
             read.run(1, 2 * CPC_STANDARD_FRAME_TICKS, None);
             assert!(through_a_file(kept.state().filed()) == through_a_file(read.state().filed()));
+        }
+    }
+
+    // A drive taken off while a command had chosen it stays the command's,
+    // as the core keeps it, and a state file keeps it so.
+    #[test]
+    fn a_state_file_keeps_the_drive_a_command_chose_once_it_is_taken_off() {
+        let (workload, _) = cpc_workload();
+        let build = || {
+            let mut cpc = Cpc::new(vec![0; 0x20000].into_boxed_slice(), rom(&workload, HALT), 0);
+            cpc.fit_disc_interface(true);
+            cpc
+        };
+        let mut kept = build();
+        kept.insert_disc(0, &one_track_image(0xE5), false).unwrap();
+        kept.run(3, 8 * CPC_STANDARD_FRAME_TICKS, None);
+        kept.run(u32::MAX, CPC_STANDARD_FRAME_TICKS / 3, None);
+        assert!(!kept.machine().fdc.drive.is_null());
+        kept.machine_mut().drive_connected[0] = false;
+        kept.remap();
+        assert!(kept.drives().is_empty());
+        let (fields, bytes) = through_a_file(kept.state().filed());
+        assert_eq!(fields["fdc.drive"], true);
+        let mut read = build();
+        read.state_file_load(&fields, 0, &mut Buffers::new(&bytes))
+            .unwrap();
+        assert!(through_a_file(read.state().filed()) == (fields, bytes));
+        let machine = read.machine();
+        assert!(machine.fdc.drives.iter().all(|wired| wired.is_null()));
+        assert_eq!(machine.fdc.drive, (&raw const machine.drives[0]).cast_mut());
+    }
+
+    // A machine read from a state file has the drives the state's had, on
+    // whichever connectors, whatever it was built with.
+    #[test]
+    fn a_cpc_read_from_its_state_file_has_the_drives_it_was_kept_with() {
+        let build = || {
+            let mut cpc = Cpc::new(sixty_four_k(), rom(&[], HALT), 0);
+            cpc.fit_disc_interface(true);
+            cpc
+        };
+        let mut kept = build();
+        assert!(kept.connect_drive(1, 2));
+        kept.insert_disc(1, &one_track_image(0xE5), false).unwrap();
+        let (fields, bytes) = through_a_file(kept.state().filed());
+        let mut read = build();
+        assert_eq!(read.drives(), [(0, 1)]);
+        read.state_file_load(&fields, 0, &mut Buffers::new(&bytes))
+            .unwrap();
+        assert_eq!(read.drives(), [(0, 1), (1, 2)]);
+        let disc = read.discs[1].as_ref().expect("a disc");
+        let machine = read.machine();
+        assert_eq!(machine.drives[1].floppy, disc.floppy.as_ptr());
+        for (unit, connector) in [(0, 0), (1, 1), (2, 0), (3, 1)] {
+            assert_eq!(
+                machine.fdc.drives[unit],
+                (&raw const machine.drives[connector]).cast_mut()
+            );
         }
     }
 

@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -32,7 +33,8 @@ use crate::machine::{
     START_ADDRESS, START_LOCATION, START_PC, START_SP, Span, Start, UNTIL, WRITE,
 };
 use crate::machines::{
-    self, Built, DISCS, Entry, FileRead, MACHINES, Machine, Memory, NewFile, Watched, Watching,
+    self, Built, DISCS, Drive, DriveGiven, Entry, FileRead, MACHINES, Machine, Memory, NewFile,
+    Watched, Watching,
 };
 use crate::picture;
 use crate::screen::{Asked, MOST_HEIGHT, MOST_RASTERS, MOST_WIDTH, Reading};
@@ -349,6 +351,16 @@ fn router_without_formats() -> ToolRouter<Server> {
 fn machine_names(_: &mut SchemaGenerator) -> Schema {
     let names: Vec<&str> = MACHINES.iter().map(|machine| machine.name).collect();
     json_schema!({ "type": "string", "enum": names })
+}
+
+// Every connector a drive can be put on, by name.
+fn drives_schema(generator: &mut SchemaGenerator) -> Schema {
+    let drive = generator.subschema_for::<DriveGiven>().to_value();
+    let connectors: Map<String, Value> = Drive::ALL
+        .iter()
+        .map(|connector| (format!("{connector:?}"), drive.clone()))
+        .collect();
+    json_schema!({ "type": "object", "properties": connectors, "additionalProperties": false })
 }
 
 // The schema the specification recommends for a tool that takes no arguments:
@@ -1540,6 +1552,25 @@ fn keys(machine: &Machine, given: Option<&Vec<Value>>) -> Result<Vec<Key>, Strin
         .collect()
 }
 
+// Whether the machine has a drive on the connector, and what puts one there
+// if it has not.
+fn has_drive(built: &Built, handle: &str, drive: Drive) -> Result<(), String> {
+    let drives = built.drives();
+    if drives.iter().any(|(held, _)| *held == drive) {
+        return Ok(());
+    }
+    let others: Vec<String> = drives.iter().map(|(held, _)| format!("{held:?}")).collect();
+    let others = if others.is_empty() {
+        "nor on any other".to_owned()
+    } else {
+        format!("only on {}", others.join(" and "))
+    };
+    Err(format!(
+        "{handle} has no drive on {drive:?}, {others}; a machine opened with \"drives\": \
+         {{\"{drive:?}\": {{\"heads\": 1}}}}, or 2 heads for a double-sided image, has one there"
+    ))
+}
+
 // A request's arguments as the journal keeps them: as they were given, save
 // the handle, which names the machine whose journal it is.
 fn journaled<T: Serialize>(request: &T) -> Value {
@@ -1772,6 +1803,11 @@ struct OpenRequest {
     /// - 4: ASIC 40226, the low-cost CPC's
     #[schemars(range(min = 0, max = 4), transform = absent_not_null)]
     crtc_type: Option<u8>,
+    /// A cpc664's or cpc6128's drives, by connector, each replacing what the machine came with there: its own drive with 1 head on A, and nothing on B. Give every drive the machine will need: `disc_insert` puts a disc only in a drive the machine has. Not with `state`.
+    #[schemars(schema_with = "drives_schema")]
+    #[schemars(transform = absent_not_null)]
+    #[serde(default)]
+    drives: Option<BTreeMap<Drive, DriveGiven>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1919,24 +1955,6 @@ enum CountBy {
     Address,
     Pc,
     Range,
-}
-
-// A CPC's two drives, as AMSDOS names them.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
-enum Drive {
-    /// Single-headed.
-    A,
-    /// Double-headed.
-    B,
-}
-
-impl Drive {
-    fn number(self) -> u8 {
-        match self {
-            Drive::A => 0,
-            Drive::B => 1,
-        }
-    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -2206,6 +2224,16 @@ struct Opened {
     crtc_type: Option<u8>,
     /// The machine's memories, which locations name: its RAM, then its ROMs.
     memories: Vec<MemoryHeld>,
+    /// The drives a disc goes in, by connector. Empty on a cpc464 and a Spectrum.
+    drives: Vec<DriveHeld>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct DriveHeld {
+    /// The drive's connector, as `disc_insert` names it.
+    name: Drive,
+    /// 1 or 2, unless `set` connected the drive or wrote another; 0 answers as 1.
+    heads: u8,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -3377,6 +3405,17 @@ impl Server {
         if let Some(crtc_type) = request.crtc_type {
             machine.takes_crtc_type(crtc_type)?;
         }
+        if request.drives.is_some() && request.state.is_some() {
+            return Err(
+                "give drives or state, not both: a state file opens with the drives it was kept \
+                 with"
+                    .to_owned(),
+            );
+        }
+        if let Some(drives) = &request.drives {
+            machine.takes_drives(drives)?;
+        }
+        let drives = request.drives.unwrap_or_default();
         // Numbered in the order asked, before anything is read.
         let opened = {
             let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3403,7 +3442,7 @@ impl Server {
                     Some(state) => state.crtc_type()?,
                     None => given_type,
                 };
-                let parts = machine.parts(&roms, snapshot.as_deref(), crtc_type)?;
+                let parts = machine.parts(&roms, snapshot.as_deref(), crtc_type, &drives)?;
                 let crtc_type = parts.crtc_type();
                 Ok((parts, state, crtc_type))
             },
@@ -3416,7 +3455,7 @@ impl Server {
         // thread's, so that the server answers what else it is asked
         // meanwhile. The other CPCs may wait with it: std's lock on Linux lets
         // no run, step or peek past a build waiting for it.
-        let (built, ready) = oneshot::channel::<Result<u64, String>>();
+        let (built, ready) = oneshot::channel::<Result<(u64, Vec<(Drive, u8)>), String>>();
         let (orders, received) = mpsc::channel::<Order>();
         let thread = thread::Builder::new()
             .name(handle.clone())
@@ -3437,7 +3476,7 @@ impl Server {
                         return;
                     }
                 };
-                let _ = built.send(Ok(standing.tick()));
+                let _ = built.send(Ok((standing.tick(), standing.drives())));
                 for order in received {
                     order(&mut standing);
                 }
@@ -3454,8 +3493,8 @@ impl Server {
                 machine.name
             ))
         });
-        let tick = match tick {
-            Ok(tick) => tick,
+        let (tick, drives) = match tick {
+            Ok(standing) => standing,
             Err(problem) => {
                 let _ = thread.join();
                 return Err(problem);
@@ -3474,6 +3513,13 @@ impl Server {
                     name: memory.name.to_owned(),
                     last: format!("&{:04X}", memory.size - 1),
                 })
+                .collect(),
+            // A cpc464 whose state file `set` gave the disc interface has the
+            // drive every CPC starts with, which disc_insert refuses.
+            drives: drives
+                .into_iter()
+                .filter(|_| machine.takes_discs().is_ok())
+                .map(|(name, heads)| DriveHeld { name, heads })
                 .collect(),
         };
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3838,7 +3884,7 @@ impl Server {
         Ok(Json(ran))
     }
 
-    /// Put a DSK image in a cpc664's or cpc6128's drive, replacing any disc there. The machine writes to its own copy, never to the file; `disc_save` writes it out. With the motor running, the drive reports the disc ready 0.6 seconds after it goes in: run 31 frames before the program reads it. On a machine opened from a snapshot, AMSDOS reads no disc until `set` writes the `fdc` fields `machine_open` lists.
+    /// Put a DSK image in a cpc664's or cpc6128's drive, replacing any disc there. A machine opened without `drives` has a drive on A only, and only a drive with 2 heads reads a double-sided image's second side. The machine writes to its own copy, never to the file; `disc_save` writes it out. With the motor running, the drive reports the disc ready 0.6 seconds after it goes in: run 31 frames before the program reads it. On a machine opened from a snapshot, AMSDOS reads no disc until `set` writes the `fdc` fields `machine_open` lists.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -3864,13 +3910,16 @@ impl Server {
         .await?;
         let given = file.clone();
         let (_, orders) = self.thread(&request.handle)?;
+        let handle = request.handle.clone();
         let tick = Server::ask(&request.handle, orders, move |built| {
-            built.insert_disc(drive.number(), &contents, write_protected)?;
+            has_drive(built, &handle, drive)?;
+            built
+                .insert_disc(drive.number(), &contents, write_protected)
+                .map_err(|problem| format!("{}: {problem}; {DISCS}", path.display()))?;
             built.record(built.tick(), "disc_insert", arguments, Some(given), None);
             Ok::<_, String>(built.tick())
         })
-        .await?
-        .map_err(|problem| format!("{}: {problem}; {DISCS}", path.display()))?;
+        .await??;
         Ok(Json(Inserted {
             handle: request.handle,
             drive: Some(drive),
@@ -3896,11 +3945,13 @@ impl Server {
         let drive = request.drive.unwrap_or(Drive::A);
         let handle = request.handle.clone();
         let (bytes, modified, tick) = Server::ask(&request.handle, orders, move |built| {
-            let (bytes, modified) = built.disc_save(drive.number())?;
+            has_drive(built, &handle, drive)?;
+            let (bytes, modified) = built
+                .disc_save(drive.number())
+                .map_err(|problem| format!("{handle}'s drive {drive:?} {problem}"))?;
             Ok::<_, String>((bytes, modified, built.tick()))
         })
-        .await?
-        .map_err(|problem| format!("{handle}'s drive {drive:?} {problem}"))?;
+        .await??;
         let file = Server::blocking(path.display().to_string(), move || {
             machines::write_new(&path, &bytes)
         })
@@ -4736,7 +4787,7 @@ mod tests {
         rom[..PUSHING.len()].copy_from_slice(&PUSHING);
         fs::write(directory.join("spectrum48.rom"), rom).expect("a stand-in is written");
         let machine = machines::named("spectrum48").expect("the 48");
-        let parts = machine.parts(&directory, None, None);
+        let parts = machine.parts(&directory, None, None, &BTreeMap::new());
         let _ = fs::remove_dir_all(&directory);
         let mut built = parts
             .expect("its stand-in is read")
