@@ -81,7 +81,7 @@ jobs:
       # The server the protocol's tests run is the one the archive carries.
       - run: cargo test --release --target ${{ matrix.target }}
 
-      - run: make -C ../colophon-emulator roms build/emulator
+      - run: make -C ../colophon-emulator roms programs build/emulator
 
       - run: cargo test --release --target ${{ matrix.target }} --test protocol -- --ignored
 
