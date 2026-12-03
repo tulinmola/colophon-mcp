@@ -14,7 +14,7 @@ The protocol will change and the machines will not. That is why it is spoken her
 
 The server needs no building: the npm package `colophon-mcp` carries it built for six platforms, with its firmware, as each release here does, and [installing it](docs/install.en.md) says how a client starts it.
 
-Building it takes Rust through rustup, which fetches the toolchain `rust-toolchain.toml` pins on first use, a C compiler, libclang for bindgen to read the emulator's headers with, and a checkout of [the emulator](https://github.com/tulinmola/colophon-emulator) standing beside this one; `EMULATOR_DIR` names another.
+Building it takes Rust through rustup, which fetches the toolchain `rust-toolchain.toml` pins on first use, a C compiler, libclang for bindgen to read the emulator's headers with, and a checkout of [the emulator](https://github.com/tulinmola/colophon-emulator) standing beside this one; `EMULATOR_DIR` names another. For Windows on 64-bit ARM, Microsoft's cl 19.52.37029 at /O2, the level the build asks for, can lose a field set just after its struct is zeroed, and a server built with it powers every CPC on without its lower ROM. `CC_aarch64_pc_windows_msvc=clang-cl` has clang-cl compile the C instead, as the release workflow does; it comes with the LLVM that supplies libclang.
 
 ```sh
 make                  # build

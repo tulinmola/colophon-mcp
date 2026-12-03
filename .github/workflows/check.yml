@@ -56,6 +56,18 @@ jobs:
           - windows-11-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    # cl 19.52.37029 for ARM64, at /O2, zeroes a struct with 32-byte pair
+    # stores and can place a store to the second 16 bytes of a pair before the
+    # pair, which then erases it. gate_array_init sets lower_rom_enabled and
+    # upper_rom_enabled after `*gate_array = (gate_array_t){0}` and leaves both
+    # false, so a CPC powers on without its lower ROM; ay38910_init loses
+    # port_a_input the same way, which every board presents again before it is
+    # read. In a ten-line reduction, the cl of Visual Studio 17.14, 18.2 and
+    # 18.6 (19.44, 19.50, 19.51) stores the field after the zeroing. Without
+    # the variable this job fails on windows-11-arm. It names its target, and
+    # no other build reads it.
+    env:
+      CC_aarch64_pc_windows_msvc: clang-cl
     defaults:
       run:
         shell: bash
