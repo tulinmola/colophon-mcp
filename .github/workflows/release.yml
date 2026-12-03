@@ -52,6 +52,10 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      # The C of the server for Windows on 64-bit ARM is compiled by clang-cl:
+      # the runner's cl, 19.52.37029, at /O2, loses stores the CPC's power-on
+      # depends on (check.yml, the platforms job).
+      CC_aarch64_pc_windows_msvc: clang-cl
     defaults:
       run:
         shell: bash
