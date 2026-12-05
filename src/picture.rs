@@ -15,10 +15,9 @@ impl Picture {
     // An indexed PNG, its pixels the indices and its palette the colours, so
     // that a reader of the file gets the machine's numbers back. Its rows go
     // unfiltered, so that a reader without a PNG library has the indices by
-    // inflating the image data and dropping each row's first byte, its filter
-    // type, 0. For an indexed picture that filter is as a rule the best: "For
-    // images of color type 3 (indexed-color), filter type 0 (None) is usually
-    // the most effective" (PNG, third edition, 12.7,
+    // inflating the image data and dropping each row's first byte, filter
+    // type 0; for indexed colour "filter type 0 (None) is usually the most
+    // effective" (PNG, third edition, 12.7,
     // https://www.w3.org/TR/png-3/#12Filter-selection).
     pub fn png(&self) -> Vec<u8> {
         let palette: Vec<u8> = self
@@ -84,7 +83,6 @@ mod tests {
     // chunk by chunk with Python's zlib where this was written: an IHDR of
     // 3 by 2 at eight bits, colour type 3, a PLTE of these three colours, and
     // an IDAT that inflates to each row's filter byte, 0, and its indices.
-    // The adaptive filtering set_compression chooses writes another file.
     #[test]
     fn a_picture_is_written_as_the_same_png() {
         let picture = Picture {

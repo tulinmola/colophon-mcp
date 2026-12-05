@@ -1705,10 +1705,6 @@ fn running_one_machine_never_disturbs_another() {
     }
 }
 
-// One state file opened twice in one server stands up two machines as the
-// state was, and a run of 1 frame of the second, asked after a run of 150
-// frames of the first, is answered first, and both without error: two CPCs
-// run at once.
 #[test]
 fn one_state_file_stands_up_two_machines_that_run_at_once() {
     let roms = Roms::all();
@@ -4191,18 +4187,13 @@ fn a_write_names_the_instruction_that_made_it() {
     }
 }
 
-// A stop before an instruction leaves the instruction to the next run, and
-// with it the instruction's match in a gathering and a count; a stop after a
-// write ends the run that made the write, which gathers and counts it. Each
-// match is listed once, by the run that makes it and by no other, at the
-// tick `matched` gave.
 #[test]
 fn a_match_that_stops_a_run_is_listed_by_the_run_that_makes_it() {
     let listed = |list: &Value| list.as_array().expect("a list").len();
     for (file, machine) in [("cpc6128.rom", "cpc6128"), ("spectrum48.rom", "spectrum48")] {
         let roms = Roms::programmed(file, &WRITING);
         let mut session = Session::start(&roms);
-        for (condition, stopping_lists) in [
+        for (condition, stopped_run_lists) in [
             (json!({ "execute": "&0009" }), false),
             (json!({ "write": "&9000" }), true),
         ] {
@@ -4216,7 +4207,7 @@ fn a_match_that_stops_a_run_is_listed_by_the_run_that_makes_it() {
                 &handle,
                 json!({ "ticks": 200, "gather": watching, "count": watching }),
             );
-            let (lister, other) = if stopping_lists {
+            let (lister, other) = if stopped_run_lists {
                 (&stopped, &ran_on)
             } else {
                 (&ran_on, &stopped)
@@ -7887,9 +7878,8 @@ fn linear_and_columns_lay_out_the_bytes_and_wrap_at_the_end_of_the_ram() {
 // A row read as the video hardware reads it wraps inside its 2K, "rather
 // than running on into the next one", and its next line lies 2K on
 // (colophon-player's docs/debugger/screen.en.md, "The readings"); an odd
-// base begins at the second byte of its character. The next row of
-// characters begins `width` bytes on, where the 6845's begins R1 characters,
-// twice R1 bytes, on. Mode 2 lights a pixel for each bit set.
+// base begins at the second byte of its character. Mode 2 lights a pixel for
+// each bit set.
 #[test]
 fn a_video_row_wraps_inside_its_2k_begins_at_any_byte_and_steps_by_its_width() {
     let roms = Roms::all();

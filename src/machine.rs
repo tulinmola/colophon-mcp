@@ -247,10 +247,11 @@ fn watching(
     })
 }
 
-// Every CPC reads two buffers of the core's own, which each cpc_init fills:
-// the empty upper ROM socket (cpc.c's absent_rom) and the pens of every byte
-// (gate_array.c's pens_of_byte). So no CPC is built while another is built or
-// runs: https://github.com/tulinmola/colophon-emulator/issues/4
+// Each cpc_init fills two buffers of the core's own: the pens of every byte
+// (gate_array.c's pens_of_byte), which every running CPC reads, and the empty
+// upper ROM socket (cpc.c's absent_rom), which a CPC with no ROM 0 reads, as
+// only the tests build. So no CPC is built while another is built, runs or
+// is read: https://github.com/tulinmola/colophon-emulator/issues/4
 static CORE_BUFFERS: RwLock<()> = RwLock::new(());
 
 // What is handed to the core is held by a raw pointer from then on, because

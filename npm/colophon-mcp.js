@@ -43,19 +43,16 @@ function unstartable(code) {
   process.exit(1);
 }
 
-// Where Node can, the server takes this process's place, so that no launcher
-// stands beside it and the signals sent to this process, SIGKILL among them,
-// reach the server itself; under npx, npm's own process still stands between
-// a client and the server. process.execve was added in Node 22.15.0 and
-// 23.11.0, is "not available on Windows or IBM i", and keeps "the standard
-// input, standard output and standard error file descriptor"
-// (https://nodejs.org/api/process.html#processexecvefile-args-env). Its
-// second argument is the server's whole argv, whose first string "should
-// contain the filename associated with the file being executed" (execve(2),
-// https://man7.org/linux/man-pages/man2/execve.2.html). Before Node 26.1.0 a
-// failed execve(2) aborted the process rather than throwing, so access(2)
-// first asks whether the server is there and may be executed; a file that
-// may be executed but holds no program still aborts the process in execve.
+// Where Node can, the server takes this process's place and its standard
+// streams, so that the launcher's Node does not stay beside it.
+// process.execve is defined on Windows but throws there
+// (https://github.com/nodejs/node/blob/v24.0.0/lib/internal/process/per_thread.js),
+// and its args are the server's whole argv, the first naming the program
+// (execve(2), https://man7.org/linux/man-pages/man2/execve.2.html). Before
+// Node 26.1.0 a failed execve(2) aborts the process instead of throwing
+// (https://nodejs.org/api/process.html#processexecvefile-args-env), so
+// access(2) first asks whether the server may be executed; any other failure
+// still aborts.
 if (typeof process.execve === "function" && process.platform !== "win32") {
   try {
     accessSync(path, constants.X_OK);
@@ -66,11 +63,11 @@ if (typeof process.execve === "function" && process.platform !== "win32") {
 }
 
 const server = spawn(path, args, { stdio: "inherit" });
-// Where the server cannot take this process's place, this process stands
-// between it and a client, which stops the server by closing its input and,
-// if it does not exit, by SIGTERM (the protocol's lifecycle, "Shutdown",
+// Here this process stands between a client and the server, and a client
+// stops the server by closing its input and, if it does not exit, by SIGTERM
+// (the protocol's lifecycle, "Shutdown",
 // https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
-// so the signals this process receives are passed on.
+// so the signals that stop a process are passed on.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => server.kill(signal));
 }

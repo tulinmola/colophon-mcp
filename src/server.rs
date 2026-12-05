@@ -1875,7 +1875,7 @@ struct RunRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(skip_serializing_if = "Option::is_none")]
     count_by: Option<CountBy>,
-    /// Keys held for the whole run, on top of those the keyboard holds; afterwards the keyboard holds what it held before. Names are as printed on the keys: "SPACE", "RETURN", "SHIFT", "COPY", "f5", "↑" on a CPC; "CAPS", "SYM", "ENTER" on a Spectrum. A CPC's joystick 0 is "(UP)", "(DOWN)", "(LEFT)", "(RIGHT)", "(FIRE 1)" and "(FIRE 2)"; an ordinary joystick's button is "(FIRE 2)", though some games read "(FIRE 1)". A CPC key may also be given by its firmware number. A program that reads the keyboard now and then can miss a key held for less than the time between its reads, and a CPC's firmware sees a key released only 2 scans, up to 1/25 s, after it is let go. Conditions watch only their own run: to catch what a key press starts, give them to the run that holds the key.
+    /// Keys held for the whole run, on top of those the keyboard holds; afterwards the keyboard holds what it held before. Names are as printed on the keys: "SPACE", "RETURN", "SHIFT", "COPY", "f5", "↑" on a CPC; "CAPS", "SYM", "ENTER" on a Spectrum. A CPC's joystick 0 is "(UP)", "(DOWN)", "(LEFT)", "(RIGHT)", "(FIRE 1)" and "(FIRE 2)"; an ordinary joystick's button is "(FIRE 2)", though some games read "(FIRE 1)". A CPC key may also be given by its firmware number. A program that reads the keyboard now and then can miss a key held for less than the time between its reads, and a CPC's firmware sees a key released only 2 scans, up to 1/25 s, after it is let go. Conditions watch only their own run: give them to the run that holds the key and to the runs after it, until what the key starts has happened.
     #[schemars(schema_with = "keys_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
@@ -3365,7 +3365,7 @@ impl Server {
         }
     }
 
-    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. Requests to different machines run at the same time when sent without waiting for answers, except that opening a CPC waits while another CPC is running, stepping or typing, and a request to a CPC sent meanwhile may wait for the opening. A state file can be opened any number of times, each a new machine in that state, to try alternatives side by side. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
+    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. Requests to different machines run at the same time when sent without waiting for answers, except that opening a CPC waits for anything in progress that runs another CPC or reads its memory by address, and a request to a CPC sent meanwhile may wait for the opening. A state file can be opened any number of times, each a new machine in that state, to try alternatives side by side. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
     /// - `fdc.non_dma`: `true`
     /// - `fdc.step_time`: `12000`
     /// - `fdc.head_load_time`: `4000`
