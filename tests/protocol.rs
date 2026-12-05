@@ -1705,6 +1705,43 @@ fn running_one_machine_never_disturbs_another() {
     }
 }
 
+// One state file opened twice in one server stands up two machines as the
+// state was, and a run of 1 frame of the second, asked after a run of 150
+// frames of the first, is answered first, and both without error: two CPCs
+// run at once.
+#[test]
+fn one_state_file_stands_up_two_machines_that_run_at_once() {
+    let roms = Roms::all();
+    let mut session = Session::start(&roms);
+    let kept = session.open("cpc6128");
+    session.run(&kept, json!({ "frames": 10 }));
+    let state = keep(&mut session, &kept);
+    let path = roms.0.join("trial.state");
+    save_state(&mut session, &kept, &state, &path);
+    let [first, second] = [(); 2].map(|()| {
+        let opened = open_state(&mut session, "cpc6128", &path);
+        opened["handle"].as_str().expect("a handle").to_owned()
+    });
+    let was = everything(&mut session, &kept);
+    assert_eq!(everything(&mut session, &first), was);
+    assert_eq!(everything(&mut session, &second), was);
+    let long = session.send_call("run", json!({ "handle": first, "frames": 150 }));
+    let short = session.send_call("run", json!({ "handle": second, "frames": 1 }));
+    let answers: Vec<Value> = (0..2).map(|_| session.receive()).collect();
+    let ran: Vec<(&Value, &Value)> = answers
+        .iter()
+        .map(|answer| (&answer["id"], &answer["result"]["isError"]))
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            (&json!(short), &json!(false)),
+            (&json!(long), &json!(false))
+        ],
+        "{answers:?}"
+    );
+}
+
 // While a CPC runs, a CPC cannot be built, and the server answers what else
 // it is asked meanwhile; a machine built sooner than one opened before it is
 // listed after it all the same.
@@ -4151,6 +4188,46 @@ fn a_write_names_the_instruction_that_made_it() {
             [("write", 0x9000, Some(0xAA), Some(0x0007))],
             "{machine}: {stopped}"
         );
+    }
+}
+
+// A stop before an instruction leaves the instruction to the next run, and
+// with it the instruction's match in a gathering and a count; a stop after a
+// write ends the run that made the write, which gathers and counts it. Each
+// match is listed once, by the run that makes it and by no other, at the
+// tick `matched` gave.
+#[test]
+fn a_match_that_stops_a_run_is_listed_by_the_run_that_makes_it() {
+    let listed = |list: &Value| list.as_array().expect("a list").len();
+    for (file, machine) in [("cpc6128.rom", "cpc6128"), ("spectrum48.rom", "spectrum48")] {
+        let roms = Roms::programmed(file, &WRITING);
+        let mut session = Session::start(&roms);
+        for (condition, stopping_lists) in [
+            (json!({ "execute": "&0009" }), false),
+            (json!({ "write": "&9000" }), true),
+        ] {
+            let handle = session.open(machine);
+            let watching = json!([condition]);
+            let stopped = session.run(
+                &handle,
+                json!({ "ticks": 200, "until": watching, "gather": watching, "count": watching }),
+            );
+            let ran_on = session.run(
+                &handle,
+                json!({ "ticks": 200, "gather": watching, "count": watching }),
+            );
+            let (lister, other) = if stopping_lists {
+                (&stopped, &ran_on)
+            } else {
+                (&ran_on, &stopped)
+            };
+            let tick = &stopped["matched"][0]["tick"];
+            for list in ["gathered", "counted"] {
+                assert_eq!(listed(&lister[list]), 1, "{machine}: {lister}");
+                assert_eq!(&lister[list][0]["tick"], tick, "{machine}: {lister}");
+                assert_eq!(listed(&other[list]), 0, "{machine}: {other}");
+            }
+        }
     }
 }
 
@@ -7810,10 +7887,11 @@ fn linear_and_columns_lay_out_the_bytes_and_wrap_at_the_end_of_the_ram() {
 // A row read as the video hardware reads it wraps inside its 2K, "rather
 // than running on into the next one", and its next line lies 2K on
 // (colophon-player's docs/debugger/screen.en.md, "The readings"); an odd
-// base begins at the second byte of its character. Mode 2 lights a pixel for
-// each bit set.
+// base begins at the second byte of its character. The next row of
+// characters begins `width` bytes on, where the 6845's begins R1 characters,
+// twice R1 bytes, on. Mode 2 lights a pixel for each bit set.
 #[test]
-fn a_video_row_wraps_inside_its_2k_and_may_begin_at_an_odd_byte() {
+fn a_video_row_wraps_inside_its_2k_begins_at_any_byte_and_steps_by_its_width() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let handle = session.open("cpc464");
@@ -7821,6 +7899,7 @@ fn a_video_row_wraps_inside_its_2k_and_may_begin_at_an_odd_byte() {
     session.poke(&handle, json!("&C000"), "2010");
     session.poke(&handle, json!("&CFFE"), "0804");
     session.poke(&handle, json!("&C800"), "0201");
+    session.poke(&handle, json!("&C002"), "C0");
     let lit = |session: &mut Session, base: &str, width: u32, height: u32| {
         let (_, picture) = session.pictured(
             "screen",
@@ -7843,6 +7922,8 @@ fn a_video_row_wraps_inside_its_2k_and_may_begin_at_an_odd_byte() {
         [vec![0, 9, 18, 27], vec![4, 13, 22, 31]]
     );
     assert_eq!(lit(&mut session, "ram &C7FF", 2, 1), [vec![1, 10]]);
+    let rows = lit(&mut session, "ram &C000", 2, 9);
+    assert_eq!((&rows[0], &rows[8]), (&vec![2, 11], &vec![0, 1]));
 }
 
 // RAM configuration 4 pages the second 64K's first bank in at &4000 ("Ram

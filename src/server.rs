@@ -1836,7 +1836,7 @@ struct RunRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     ticks: Option<i64>,
     /// Conditions that stop the run at the first match. `execute`, `read` and `write` take a location as well as an address, which matches its byte at whatever address the processor reaches it: `{"write": "ram &1C123"}`. The kinds:
-    /// - `{"execute": address}`: before the instruction that starts there, but never before the run's first.
+    /// - `{"execute": address}`: before the instruction that starts there, but never before the run's first. The stopped run neither runs that instruction nor lists it in `gather` or `count`; the next run runs it first, and its own `gather` and `count` list it.
     /// - `{"read": address}`, `{"write": address}`: after an instruction that reads the byte as data, or writes it.
     /// - `{"in": port, "mask": bits}`, `{"out": port, "mask": bits}`: after an instruction that reads or writes a port matching `port` on the bits set in `mask`. `{"out": "&7F00", "mask": "&C000"}` is a CPC's Gate Array, `{"out": "&FE", "mask": "&01"}` a Spectrum's ULA.
     /// - `{"psg": register}`, `{"crtc": register}`: after an instruction that writes that register of a CPC's or a spectrumplus2's PSG, or of a CPC's 6845.
@@ -1852,7 +1852,7 @@ struct RunRequest {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     until: Option<Value>,
-    /// Conditions, written as `until`'s, whose matches are listed in order. The run stops at the 128th match, the 32nd if a condition captures, the 1048576th with `path`; the next run goes on from there.
+    /// Conditions, written as `until`'s, whose matches are listed in order. A match's `tick` is just before an `execute`'s instruction, or just after the access. The run stops at the 128th match, the 32nd if a condition captures, the 1048576th with `path`; the next run goes on from there.
     #[schemars(schema_with = "conditions_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
@@ -1862,7 +1862,7 @@ struct RunRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(skip_serializing_if = "Option::is_none")]
     gather_last: Option<bool>,
-    /// Conditions, written as `until`'s without `capture`, whose matches are counted by place: an instruction, a byte read, a byte written, a port or a register. Each place is listed once, with its count and first match. A byte's place is its location, so where an address reaches a ROM and the RAM, or two banks, it makes 2 places. The run stops at the 256th place, unless `path` or `count_by` `"range"` is given.
+    /// Conditions, written as `until`'s without `capture`, whose matches are counted by place: an instruction, a byte read, a byte written, a port or a register. Each place is listed once, with its count and first match. An `execute` place also gives the instruction's bytes as first fetched, so code since overwritten still shows what ran. A byte's place is its location, so where an address reaches a ROM and the RAM, or two banks, it makes 2 places. The run stops at the 256th place, unless `path` or `count_by` `"range"` is given.
     #[schemars(schema_with = "count_conditions_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
@@ -1875,7 +1875,7 @@ struct RunRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(skip_serializing_if = "Option::is_none")]
     count_by: Option<CountBy>,
-    /// Keys held for the whole run, on top of those the keyboard holds; afterwards the keyboard holds what it held before. Names are as printed on the keys: "SPACE", "RETURN", "SHIFT", "COPY", "f5", "↑" on a CPC; "CAPS", "SYM", "ENTER" on a Spectrum. A CPC's joystick 0 is "(UP)", "(DOWN)", "(LEFT)", "(RIGHT)", "(FIRE 1)" and "(FIRE 2)"; an ordinary joystick's button is "(FIRE 2)", though some games read "(FIRE 1)". A CPC key may also be given by its firmware number. A program that reads the keyboard now and then can miss a key held for less than the time between its reads, and a CPC's firmware sees a key released only 2 scans, up to 1/25 s, after it is let go.
+    /// Keys held for the whole run, on top of those the keyboard holds; afterwards the keyboard holds what it held before. Names are as printed on the keys: "SPACE", "RETURN", "SHIFT", "COPY", "f5", "↑" on a CPC; "CAPS", "SYM", "ENTER" on a Spectrum. A CPC's joystick 0 is "(UP)", "(DOWN)", "(LEFT)", "(RIGHT)", "(FIRE 1)" and "(FIRE 2)"; an ordinary joystick's button is "(FIRE 2)", though some games read "(FIRE 1)". A CPC key may also be given by its firmware number. A program that reads the keyboard now and then can miss a key held for less than the time between its reads, and a CPC's firmware sees a key released only 2 scans, up to 1/25 s, after it is let go. Conditions watch only their own run: to catch what a key press starts, give them to the run that holds the key.
     #[schemars(schema_with = "keys_schema")]
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
@@ -2154,7 +2154,7 @@ struct ScreenRequest {
     #[schemars(transform = absent_not_null)]
     #[serde(default)]
     base: Option<Value>,
-    /// Bytes across. Default: twice R1.
+    /// Bytes across. In `video` it is also the step from one character row to the next, and in `linear` from one line to the next, so a `width` other than the bytes' own row length skews the picture rather than cropping it; in `columns` a smaller `width` leaves out columns on the right. Default: twice R1.
     #[schemars(range(min = 1, max = MOST_WIDTH))]
     #[schemars(transform = absent_not_null)]
     width: Option<i64>,
@@ -3365,7 +3365,7 @@ impl Server {
         }
     }
 
-    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
+    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. Requests to different machines run at the same time when sent without waiting for answers, except that opening a CPC waits while another CPC is running, stepping or typing, and a request to a CPC sent meanwhile may wait for the opening. A state file can be opened any number of times, each a new machine in that state, to try alternatives side by side. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
     /// - `fdc.non_dma`: `true`
     /// - `fdc.step_time`: `12000`
     /// - `fdc.head_load_time`: `4000`
@@ -3884,7 +3884,7 @@ impl Server {
         Ok(Json(ran))
     }
 
-    /// Put a DSK image in a cpc664's or cpc6128's drive, replacing any disc there. A machine opened without `drives` has a drive on A only, and only a drive with 2 heads reads a double-sided image's second side. The machine writes to its own copy, never to the file; `disc_save` writes it out. With the motor running, the drive reports the disc ready 0.6 seconds after it goes in: run 31 frames before the program reads it. On a machine opened from a snapshot, AMSDOS reads no disc until `set` writes the `fdc` fields `machine_open` lists.
+    /// Put a DSK image in a cpc664's or cpc6128's drive, replacing any disc there. A machine opened without `drives` has a drive on A only, and only a drive with 2 heads reads a double-sided image's second side. The machine writes to its own copy, never to the file; `disc_save` writes it out. An extended image's sector stored as several readings gives one each revolution, in turn, and a sector stored shorter than its size code reads on past its stored bytes into what follows it on the same track: its check, the gap, then the next sector. With the motor running, the drive reports the disc ready 0.6 seconds after it goes in: run 31 frames before the program reads it. On a machine opened from a snapshot, AMSDOS reads no disc until `set` writes the `fdc` fields `machine_open` lists.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -4515,7 +4515,7 @@ impl Server {
         Ok(Json(Compared::listed(memory, first, ours, theirs, &runs)))
     }
 
-    /// Take a screenshot: the picture the machine's monitor displays, as a PNG, 768 by 544 for a CPC and 352 by 264 for a Spectrum. A machine that has not run shows an unpainted picture: run 1 frame first. After a run that ran all its frames the picture is whole; otherwise the picture from the beam on is from the frame before, and `whole` says whether the beam is partway through it. Each pixel's palette index is the colour the machine sent: a CPC's hardware colour, 0 to 31, or a Spectrum's, 0 to 15.
+    /// Take a screenshot: the picture the machine's monitor displays, as a PNG, 768 by 544 for a CPC and 352 by 264 for a Spectrum. A machine that has not run shows an unpainted picture: run 1 frame first. After a run that ran all its frames the picture is whole; otherwise the picture from the beam on is from the frame before, and `whole` says whether the beam is partway through it. Each pixel's palette index is the colour the machine sent: a CPC's hardware colour, 0 to 31, or a Spectrum's, 0 to 15. The PNG's rows are unfiltered: inflating its IDAT data gives each line as a 0 byte followed by 1 byte per pixel, its palette index.
     #[tool(
         output_schema = schema_for_output::<Monitored>(),
         annotations(read_only_hint = true, open_world_hint = false)
@@ -4545,7 +4545,7 @@ impl Server {
         })
     }
 
-    /// Draw a CPC's RAM as pixels, in a single mode and palette, to see sprites, fonts and buffers. With no options it draws the RAM the 6845 displays, in the Gate Array's mode and inks; for the picture as shown, use `monitor`. Each byte is 8 pixels across, each line 2 down, and each pixel's palette index is its pen.
+    /// Draw a CPC's RAM as pixels, in a single mode and palette, to see sprites, fonts and buffers. With no options it draws the RAM the 6845 displays, in the Gate Array's mode and inks; for the picture as shown, use `monitor`. Each byte is 8 pixels across, each line 2 down, and each pixel's palette index is its pen. The PNG's rows are unfiltered: inflating its IDAT data gives each line as a 0 byte followed by 1 byte per pixel, its palette index.
     #[tool(
         output_schema = schema_for_output::<Drawn>(),
         annotations(read_only_hint = true, open_world_hint = false)

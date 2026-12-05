@@ -3,6 +3,7 @@
 // Arguments on the command line replace that rather than add to it: --roms
 // is the server's one option, so they can only name another directory.
 import { spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,20 +36,45 @@ const args =
     ? process.argv.slice(2)
     : ["--roms", join(here, "roms")];
 
+function unstartable(code) {
+  console.error(
+    `colophon-mcp: cannot start ${path} (${code}). The package is incomplete or damaged: under npx, delete the _npx folder in npm's cache (npm config get cache) and start it again; otherwise install the package again.`,
+  );
+  process.exit(1);
+}
+
+// Where Node can, the server takes this process's place, so that no launcher
+// stands beside it and the signals sent to this process, SIGKILL among them,
+// reach the server itself; under npx, npm's own process still stands between
+// a client and the server. process.execve was added in Node 22.15.0 and
+// 23.11.0, is "not available on Windows or IBM i", and keeps "the standard
+// input, standard output and standard error file descriptor"
+// (https://nodejs.org/api/process.html#processexecvefile-args-env). Its
+// second argument is the server's whole argv, whose first string "should
+// contain the filename associated with the file being executed" (execve(2),
+// https://man7.org/linux/man-pages/man2/execve.2.html). Before Node 26.1.0 a
+// failed execve(2) aborted the process rather than throwing, so access(2)
+// first asks whether the server is there and may be executed; a file that
+// may be executed but holds no program still aborts the process in execve.
+if (typeof process.execve === "function" && process.platform !== "win32") {
+  try {
+    accessSync(path, constants.X_OK);
+    process.execve(path, [path, ...args]);
+  } catch (error) {
+    unstartable(error.code);
+  }
+}
+
 const server = spawn(path, args, { stdio: "inherit" });
-// A client stops the server by closing its input and, if it does not exit,
-// by SIGTERM (the protocol's lifecycle, "Shutdown",
+// Where the server cannot take this process's place, this process stands
+// between it and a client, which stops the server by closing its input and,
+// if it does not exit, by SIGTERM (the protocol's lifecycle, "Shutdown",
 // https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle),
-// and the process a client started is this one.
+// so the signals this process receives are passed on.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => server.kill(signal));
 }
-server.on("error", (error) => {
-  console.error(
-    `colophon-mcp: cannot start ${path} (${error.code}). The package is incomplete or damaged: under npx, delete the _npx folder in npm's cache (npm config get cache) and start it again; otherwise install the package again.`,
-  );
-  process.exit(1);
-});
+server.on("error", (error) => unstartable(error.code));
 server.on("exit", (code) => {
   process.exitCode = code ?? 1;
 });

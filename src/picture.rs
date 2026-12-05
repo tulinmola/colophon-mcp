@@ -13,7 +13,13 @@ pub struct Picture {
 
 impl Picture {
     // An indexed PNG, its pixels the indices and its palette the colours, so
-    // that a reader of the file gets the machine's numbers back.
+    // that a reader of the file gets the machine's numbers back. Its rows go
+    // unfiltered, so that a reader without a PNG library has the indices by
+    // inflating the image data and dropping each row's first byte, its filter
+    // type, 0. For an indexed picture that filter is as a rule the best: "For
+    // images of color type 3 (indexed-color), filter type 0 (None) is usually
+    // the most effective" (PNG, third edition, 12.7,
+    // https://www.w3.org/TR/png-3/#12Filter-selection).
     pub fn png(&self) -> Vec<u8> {
         let palette: Vec<u8> = self
             .palette
@@ -29,6 +35,8 @@ impl Picture {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_palette(palette);
         encoder.set_compression(png::Compression::Balanced);
+        // After set_compression, which sets a filter of its own.
+        encoder.set_filter(png::Filter::NoFilter);
         let mut writer = encoder
             .write_header()
             .expect("a picture's header is written to memory");
@@ -75,7 +83,8 @@ mod tests {
     // upgrade that writes another file fails here. The file was read back
     // chunk by chunk with Python's zlib where this was written: an IHDR of
     // 3 by 2 at eight bits, colour type 3, a PLTE of these three colours, and
-    // an IDAT whose rows, unfiltered, are these indices.
+    // an IDAT that inflates to each row's filter byte, 0, and its indices.
+    // The adaptive filtering set_compression chooses writes another file.
     #[test]
     fn a_picture_is_written_as_the_same_png() {
         let picture = Picture {
@@ -90,7 +99,7 @@ mod tests {
             .collect();
         assert_eq!(
             digest,
-            "54882dfd17bee3a53456e9f920434344b8655c91ddb6f0405c85f61d26f63c78"
+            "2a18d1f9c26da6a83ebffae900a41d77c6e64d9f435561d56c038318232d233d"
         );
     }
 }
