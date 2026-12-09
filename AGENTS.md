@@ -58,6 +58,12 @@ The Colophon Project publishes the documentation it gathers. Nothing about that 
 
 A page describes what the server does today, and what it owes a reader is its limits in plain words: what is missing, and what its absence costs. A change to what the server does updates its pages in the same change; documentation left behind is a false claim in the project's own voice. What it is built toward belongs in `README.md`.
 
+A page has one job, and a fact has one page. `docs/limits.en.md` says what the server does not do, one entry to a limit, and a limit lifted takes its entry with it; `docs/evidence.en.md` says which tests hold the pages' claims, so the other pages say what the server does and not which tests hold it. What the emulator does, its own limits among it, is told on the emulator's pages and linked from here.
+
+A page is written for someone who will not open the code. A paragraph says one thing, and `make docs-check` refuses one past 120 words and a page past 5,000; cases stand as entries under a bold handle or as rows of a table, never as the clauses of one sentence.
+
+A tool call on a page is a request the server is sent: the firmware tier sends each page's calls in order, on a server of its own, and holds every field an answer shows to what the server answers. A picture is the server's own answer to the example before it, written by `make figures` and held byte for byte; none is drawn by hand.
+
 ## Voice
 
 - The register is a scribe's: plain, declarative, a little antique. Take the manuscript metaphor completely seriously and never wink at it — pointing at the bit kills it.
@@ -66,6 +72,7 @@ A page describes what the server does today, and what it owes a reader is its li
 - Counts are words and measures are figures: two machines, eight rows, against 16K, 69888 T-states, `&C000`. A machine's sizes are what it is called, not how much of something there is.
 - Write for 2036. Mood is timeless, jokes are timestamps; the prose meets the same bar as the code.
 - What a client reads from the server is the exception to all of the above but the humour: the descriptions of tools, of their arguments and of their answers' fields, the server's instructions, and error messages, are written as a reference manual is, in the plain voice a client expects — the rule first, short sentences, every number in figures, counts too, and lists where a description enumerates. The scribe's register is for the docs, the README and the comments, save the comments that become descriptions, as `mcp_run_t`'s do.
+- Where the register and the reader part ways, the reader wins: the plain sentence over the fine one, the table over the paragraph, the short page over the complete one.
 
 ## Writing style
 
