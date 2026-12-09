@@ -6,7 +6,6 @@ use std::ops::RangeInclusive;
 use std::os::raw::c_char;
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::{PoisonError, RwLock};
 
 use serde_json::{Map, Value, json};
 
@@ -246,13 +245,6 @@ fn watching(
         &raw mut watch.watch
     })
 }
-
-// Each cpc_init fills two buffers of the core's own: the pens of every byte
-// (gate_array.c's pens_of_byte), which every running CPC reads, and the empty
-// upper ROM socket (cpc.c's absent_rom), which a CPC with no ROM 0 reads, as
-// only the tests build. So no CPC is built while another is built, runs or
-// is read: https://github.com/tulinmola/colophon-emulator/issues/4
-static CORE_BUFFERS: RwLock<()> = RwLock::new(());
 
 // What is handed to the core is held by a raw pointer from then on, because
 // the core keeps pointers into it, and moving or reborrowing a Box would
@@ -793,7 +785,6 @@ impl Cpc {
         let ram = Handed::new(ram);
         let lower_rom = Handed::new(lower_rom);
         let framebuffer = framebuffer(CPC_FRAMEBUFFER_WIDTH, CPC_FRAMEBUFFER_HEIGHT);
-        let _building = CORE_BUFFERS.write().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: what is handed over is held beside the machine and freed
         // after it, and the RAM is one of the two sizes cpc_init knows.
         unsafe {
@@ -857,7 +848,6 @@ impl Cpc {
     }
 
     pub fn run(&mut self, frames: u32, limit: u64, watch: Option<&mut Watch>) -> Run {
-        let _running = CORE_BUFFERS.read().unwrap_or_else(PoisonError::into_inner);
         let watch = watching(watch, self.locations(), |location| {
             self.memory_from(location).is_some()
         });
@@ -936,13 +926,11 @@ impl Cpc {
     }
 
     pub fn step(&mut self, instructions: u32) -> Run {
-        let _running = CORE_BUFFERS.read().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: as for a run.
         unsafe { mcp_cpc_step(self.machine.as_ptr(), instructions) }
     }
 
     pub fn peek(&self, address: u16) -> u8 {
-        let _reading = CORE_BUFFERS.read().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: the memory the machine reads stands where it was handed.
         unsafe { cpc_peek(self.machine.as_ptr(), address) }
     }

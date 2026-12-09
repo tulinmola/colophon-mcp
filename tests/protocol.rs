@@ -1738,22 +1738,17 @@ fn one_state_file_stands_up_two_machines_that_run_at_once() {
     );
 }
 
-// While a CPC runs, a CPC cannot be built, and the server answers what else
-// it is asked meanwhile; a machine built sooner than one opened before it is
-// listed after it all the same.
 #[test]
-fn a_machine_waiting_to_be_built_holds_nothing_else_up() {
+fn a_cpc_is_built_while_another_runs() {
     let roms = Roms::all();
     let mut session = Session::start(&roms);
     let running = session.open("cpc6128");
     let ran = session.send_call("run", json!({ "handle": running, "frames": 150 }));
-    // Time for the run to begin and take the lock the build will wait on: a
-    // pause of the test's own, which moves no machine.
+    // Time for the run to begin: a pause of the test's own, which moves no
+    // machine.
     thread::sleep(Duration::from_millis(100));
-    let waiting = session.send_call("machine_open", json!({ "machine": "cpc464" }));
-    let built = session.send_call("machine_open", json!({ "machine": "spectrum48" }));
-    let listed = session.send_call("machine_list", json!({}));
-    let answers: Vec<Value> = (0..4).map(|_| session.receive()).collect();
+    let built = session.send_call("machine_open", json!({ "machine": "cpc464" }));
+    let answers: Vec<Value> = (0..2).map(|_| session.receive()).collect();
     let order: Vec<&Value> = answers.iter().map(|answer| &answer["id"]).collect();
     let at = |id: u64| {
         order
@@ -1761,11 +1756,8 @@ fn a_machine_waiting_to_be_built_holds_nothing_else_up() {
             .position(|answered| **answered == id)
             .expect("answered")
     };
-    assert!(at(built) < at(waiting) && at(listed) < at(ran), "{order:?}");
-    assert_eq!(
-        session.handles(),
-        [running, "cpc464-2".to_owned(), "spectrum48-3".to_owned()]
-    );
+    assert!(at(built) < at(ran), "{order:?}");
+    assert_eq!(session.handles(), [running, "cpc464-2".to_owned()]);
 }
 
 // Putting a machine away waits for what it was asked before, and holds

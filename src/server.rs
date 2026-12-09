@@ -170,6 +170,14 @@ struct Threads {
 }
 
 impl Threads {
+    // A machine may be built sooner than one opened before it.
+    fn stand(&mut self, thread: MachineThread) {
+        let at = self
+            .standing
+            .partition_point(|standing| standing.opened < thread.opened);
+        self.standing.insert(at, thread);
+    }
+
     fn listed(&self, thread: &MachineThread) -> Standing {
         Standing {
             handle: thread.handle.clone(),
@@ -3365,7 +3373,7 @@ impl Server {
         }
     }
 
-    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. Requests to different machines run at the same time when sent without waiting for answers, except that opening a CPC waits for anything in progress that runs another CPC or reads its memory by address, and a request to a CPC sent meanwhile may wait for the opening. A state file can be opened any number of times, each a new machine in that state, to try alternatives side by side. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
+    /// Build a machine and return its handle: powered on, loaded from a snapshot, or built from a state file. The answer gives the SHA-256 of every file read and the machine's tick. Requests to different machines run at the same time when sent without waiting for answers. A state file can be opened any number of times, each a new machine in that state, to try alternatives side by side. A CPC snapshot holds no disc controller settings, so AMSDOS reads no disc until `set` writes what its SPECIFY at boot would:
     /// - `fdc.non_dma`: `true`
     /// - `fdc.step_time`: `12000`
     /// - `fdc.head_load_time`: `4000`
@@ -3451,10 +3459,6 @@ impl Server {
         let mut files = parts.files.clone();
         files.extend(state.as_ref().map(|state| state.read.clone()));
         let handle = format!("{}-{opened}", machine.name);
-        // A CPC is built only while no other runs, and the waiting is its
-        // thread's, so that the server answers what else it is asked
-        // meanwhile. The other CPCs may wait with it: std's lock on Linux lets
-        // no run, step or peek past a build waiting for it.
         let (built, ready) = oneshot::channel::<Result<(u64, Vec<(Drive, u8)>), String>>();
         let (orders, received) = mpsc::channel::<Order>();
         let thread = thread::Builder::new()
@@ -3523,19 +3527,13 @@ impl Server {
                 .collect(),
         };
         let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = threads
-            .standing
-            .partition_point(|standing| standing.opened < opened);
-        threads.standing.insert(
-            at,
-            MachineThread {
-                opened,
-                handle,
-                machine,
-                orders,
-                thread,
-            },
-        );
+        threads.stand(MachineThread {
+            opened,
+            handle,
+            machine,
+            orders,
+            thread,
+        });
         Ok(Json(answer))
     }
 
@@ -4753,6 +4751,26 @@ mod tests {
 
     use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn machines_stand_in_the_order_they_were_opened() {
+        let mut threads = Threads::default();
+        for opened in [2, 1, 3] {
+            threads.stand(MachineThread {
+                opened,
+                handle: format!("spectrum48-{opened}"),
+                machine: machines::named("spectrum48").expect("the 48"),
+                orders: mpsc::channel().0,
+                thread: thread::spawn(|| ()),
+            });
+        }
+        let handles: Vec<&str> = threads
+            .standing
+            .iter()
+            .map(|standing| standing.handle.as_str())
+            .collect();
+        assert_eq!(handles, ["spectrum48-1", "spectrum48-2", "spectrum48-3"]);
+    }
 
     const DI: u8 = 0xF3;
     const JR: u8 = 0x18;
