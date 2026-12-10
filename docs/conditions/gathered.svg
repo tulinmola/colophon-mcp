@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="130" viewBox="0 0 720 130">
+<style>
+text { font-family: ui-serif, Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif; font-size: 12px; fill: #221f1a }
+.quiet { fill: #6d6555 }
+.rule { stroke: #6d6555; stroke-width: 1; fill: none }
+.trace { stroke: #221f1a; stroke-width: 1.5; fill: none }
+.ink { fill: #221f1a }
+.blue { fill: #00697f; fill-opacity: 0.45 }
+.amber { fill: #9a5b00; fill-opacity: 0.45 }
+.red { fill: #8a3324 }
+.empty { fill: none; stroke: #6d6555; stroke-opacity: 0.6 }
+.red-words { fill: #8a3324 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6e1d7 }
+  .quiet { fill: #9a9384 }
+  .rule { stroke: #9a9384 }
+  .trace { stroke: #e6e1d7 }
+  .ink { fill: #e6e1d7 }
+  .blue { fill: #55c8e0 }
+  .amber { fill: #f0b055 }
+  .red { fill: #d3866a }
+  .empty { stroke: #9a9384 }
+  .red-words { fill: #d3866a }
+}
+</style>
+<line class="rule" x1="20" y1="90" x2="660" y2="90"/>
+<line class="rule" x1="20" y1="90" x2="20" y2="95"/>
+<text class="quiet" text-anchor="start" x="20" y="110">tick 0 of the run</text>
+<line class="rule" x1="660" y1="90" x2="660" y2="95"/>
+<text class="quiet" text-anchor="end" x="660" y="110">tick 479225, its end</text>
+<rect class="red" x="32" y="78" width="2" height="12"/>
+<rect class="ink" x="34" y="78" width="2" height="12"/>
+<rect class="ink" x="55" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="56" y="72">H</text>
+<rect class="ink" x="71" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="72" y="72">E</text>
+<rect class="ink" x="88" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="89" y="72">L</text>
+<rect class="ink" x="105" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="106" y="72">L</text>
+<rect class="ink" x="122" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="123" y="72">O</text>
+<rect class="ink" x="148" y="78" width="2" height="12"/>
+<rect class="ink" x="150" y="78" width="2" height="12"/>
+<rect class="ink" x="160" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="161" y="72">R</text>
+<rect class="ink" x="177" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="178" y="72">e</text>
+<rect class="ink" x="193" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="194" y="72">a</text>
+<rect class="ink" x="210" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="211" y="72">d</text>
+<rect class="ink" x="227" y="78" width="2" height="12"/>
+<text text-anchor="middle" x="228" y="72">y</text>
+<rect class="ink" x="249" y="78" width="2" height="12"/>
+<rect class="ink" x="252" y="78" width="2" height="12"/>
+<text class="quiet" text-anchor="middle" x="33" y="56">CR LF</text>
+<text class="quiet" text-anchor="middle" x="149" y="56">CR LF</text>
+<text class="quiet" text-anchor="middle" x="250" y="56">CR LF</text>
+<line class="rule" x1="33" y1="28" x2="33" y2="44"/>
+<text class="red-words" text-anchor="start" x="37" y="34">until would stop the run here</text>
+</svg>

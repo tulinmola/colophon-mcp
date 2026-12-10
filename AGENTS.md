@@ -60,18 +60,22 @@ A page describes what the server does today, and what it owes a reader is its li
 
 A page has one job, and a fact has one page. `docs/limits.en.md` says what the server does not do, one entry to a limit, and a limit lifted takes its entry with it; `docs/evidence.en.md` says which tests hold the pages' claims, so the other pages say what the server does and not which tests hold it. What the emulator does, its own limits among it, is told on the emulator's pages and linked from here.
 
-A page is written for someone who will not open the code. A paragraph says one thing, and `make docs-check` refuses one past 120 words and a page past 5,000; cases stand as entries under a bold handle or as rows of a table, never as the clauses of one sentence.
+A page is written for someone who will not open the code, and says what they can do and see; how the server is built, its threads and pointers and the fields it skips, stays in the code. A paragraph says one thing, and `make docs-check` refuses a sentence past 35 words, a paragraph past 120 and a page past 5,000; cases stand as entries under a bold handle or as rows of a table, never as the clauses of one sentence. A section gives the common case first and its exceptions after it.
 
-A tool call on a page is a request the server is sent: the firmware tier sends each page's calls in order, on a server of its own, and holds every field an answer shows to what the server answers. A picture is the server's own answer to the example before it, written by `make figures` and held byte for byte; none is drawn by hand.
+A word keeps one meaning across the pages, and the tools' verbs are the pages' verbs: a machine is opened and closed, and a state kept, restored, saved and dropped. A key is pressed and released. `make docs-check` refuses the phrases the pages once used in their place.
+
+A tool call on a page is a request the server is sent: the firmware tier sends each page's calls in order, on a server of its own, and holds every field an answer shows to what the server answers. An example says before it what it does and after it what to notice; an answer is set out over several lines, and leaves out the fields that add nothing to its point, hashes and paths among them. A picture is the server's own answer to the example before it. A diagram is an SVG drawn by `tests/docs/diagrams.rs` from the server's answers to the page's examples so far and from what it reads of the machine then, so what it shows of the machine is what the server gave; its scales are its own. `make figures` writes both and the firmware tier holds both byte for byte; none is drawn by hand.
 
 ## Voice
 
 - The register is a scribe's: plain, declarative, a little antique. Take the manuscript metaphor completely seriously and never wink at it — pointing at the bit kills it.
-- Like an illuminated manuscript: mood at the openings, discipline in the middles. A section's first sentence may sing; commands, specs, and rules stay dry.
+- Like an illuminated manuscript: mood at the openings, discipline in the middles. In the README and the comments a section's first sentence may sing; in the docs only a page's opening paragraph does. Commands, specs, and rules stay dry.
 - Humour only as a byproduct of honesty. None in code comments, error messages or tool descriptions: comments pay rent in facts, error messages are read on bad days, and a tool description is taken at its word.
 - Counts are words and measures are figures: two machines, eight rows, against 16K, 69888 T-states, `&C000`. A machine's sizes are what it is called, not how much of something there is.
 - Write for 2036. Mood is timeless, jokes are timestamps; the prose meets the same bar as the code.
-- What a client reads from the server is the exception to all of the above but the humour: the descriptions of tools, of their arguments and of their answers' fields, the server's instructions, and error messages, are written as a reference manual is, in the plain voice a client expects — the rule first, short sentences, every number in figures, counts too, and lists where a description enumerates. The scribe's register is for the docs, the README and the comments, save the comments that become descriptions, as `mcp_run_t`'s do.
+- What a client reads from the server is the exception to all of the above but the humour: the descriptions of tools, of their arguments and of their answers' fields, the server's instructions, and error messages, are written as a reference manual is, in the plain voice a client expects — the rule first, short sentences, every number in figures, counts too, and lists where a description enumerates.
+- The docs past a page's opening paragraph are the other exception: a manual's plain voice too, the rule first, short sentences and lists where they enumerate, with the reader addressed as you where a page gives a step. They write a count below ten as a word and every other number, every measure among them, in figures: two machines, 16 conditions, 3 frames.
+- The scribe's register is for the README, the comments and a page's opening paragraph, save the comments that become descriptions, as `mcp_run_t`'s do.
 - Where the register and the reader part ways, the reader wins: the plain sentence over the fine one, the table over the paragraph, the short page over the complete one.
 
 ## Writing style

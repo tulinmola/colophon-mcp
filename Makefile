@@ -47,8 +47,8 @@ test-firmware:
 	cargo test --test protocol -- --ignored
 	cargo test --test docs -- --ignored
 
-# The pictures the pages show, written again from the server's answers to the
-# pages' own examples, which the firmware tier then holds them to.
+# The pictures and diagrams the pages show, written again from the server's
+# answers to the pages' own examples, which the firmware tier then holds them to.
 figures:
 	$(MAKE) -C $(EMULATOR_DIR) roms
 	COLOPHON_MCP_WRITE_FIGURES=1 cargo test --test docs -- --ignored
@@ -91,11 +91,13 @@ check: format-check lint docs-check test
 # tools/docs-check.awk is the emulator's at 035fdd7, copied as its
 # .clang-format is, so the two repositories' pages are held alike; only its
 # message on fences differs, since the examples here are JSON, not C.
+# tools/docs-words.awk is this repository's own.
 DOCS = $(sort $(shell find docs -name '*.md'))
 DOCS_PICTURES = $(sort $(shell find docs -name '*.png' -o -name '*.svg'))
 
 docs-check:
 	@LC_ALL=C awk -v pictures="$(DOCS_PICTURES)" -f tools/docs-check.awk $(DOCS)
+	@LC_ALL=C awk -f tools/docs-words.awk $(DOCS)
 
 format:
 	cargo fmt

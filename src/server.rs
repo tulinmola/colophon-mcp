@@ -3075,7 +3075,7 @@ struct Found {
 
 #[derive(Serialize, JsonSchema)]
 struct Compared {
-    /// Each run of neighbouring bytes that differ, lowest first: at most the first 256 runs, holding at most 2048 bytes in all.
+    /// Each stretch of neighbouring bytes that differ, lowest first: at most the first 256 stretches, holding at most 2048 bytes in all.
     differences: Vec<Difference>,
     /// The number of bytes that differ from `location` to `to`, listed or not.
     count: usize,

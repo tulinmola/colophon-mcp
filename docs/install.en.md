@@ -1,24 +1,26 @@
 ---
 title: Installing the server
-description: The server as npm and each release carry it, built and tested on six platforms with the firmware it reads beside it, and the line each client is given to start it.
+description: Adding the server to a client, from npm or from a release's archive, with the firmware it reads, and what the package lacks.
 order: 1
 ---
 
-A release is the server bound for travel: built on each platform it is for, tested there, and carried with the firmware it reads, so that a client need only be told what to start.
+A release is the server packed for travel: built and tested on each platform it is for, and carried with the firmware it reads, so a client only has to be told what to start.
 
 ## From npm
 
-The npm package `colophon-mcp` carries the server built for six platforms, Linux, macOS and Windows each on x86-64 and on 64-bit ARM, with the firmware it reads. It starts the server built for the platform it runs on and gives it the package's firmware, unless its command line names another directory with `--roms`. It is started by `npx`, which comes with Node.js and fetches the package the first time:
+The npm package `colophon-mcp` holds the server for six platforms: Linux, macOS and Windows, each on x86-64 and on 64-bit ARM. It starts the right one for your platform and gives it the package's firmware. Start it with `npx`, which comes with Node.js and fetches the package the first time:
 
 ```sh
 npx -y colophon-mcp
 ```
 
-That is the command each client below is given, and `npx -y colophon-mcp@0.5.2` holds a client to that version.
+Each client below is given that command. To keep a client on one version, give it `npx -y colophon-mcp@0.5.2` instead.
 
-A version on npm carries the servers of the release of the same version, so it answers with the same build name, and a version the release workflow publishes carries npm's record of where it was built ([trusted publishing](https://docs.npmjs.com/trusted-publishers)).
+A version on npm holds the servers of the GitHub release of the same version, so it reports the same build name. A version that the release workflow published also carries npm's record of where it was built ([trusted publishing](https://docs.npmjs.com/trusted-publishers)).
 
-## Starting it from a client
+To give the server firmware of your own, add `--roms` and a directory after the package's name.
+
+## Adding it to a client
 
 ### Claude Code
 
@@ -26,11 +28,17 @@ A version on npm carries the servers of the release of the same version, so it a
 claude mcp add colophon -- npx -y colophon-mcp
 ```
 
-The server is then started in the project the command was given in, and with `--scope user` before its name, in every project ([Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp)).
+This adds the server to the project you run it in. Add `--scope user` before the name, `colophon`, to add it to every project ([Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp)).
 
 ### Claude Desktop
 
-The server is named in `claude_desktop_config.json`, which is `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows and `~/.config/Claude/claude_desktop_config.json` on Linux ([Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers)):
+Add the server to `claude_desktop_config.json` ([Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers)):
+
+| System | File |
+| --- | --- |
+| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
+| Linux | `~/.config/Claude/claude_desktop_config.json` |
 
 ```json
 {
@@ -49,7 +57,7 @@ The server is named in `claude_desktop_config.json`, which is `~/Library/Applica
 codex mcp add colophon -- npx -y colophon-mcp
 ```
 
-The command writes the server into `~/.codex/config.toml`, under `[mcp_servers.colophon]` ([Codex's MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)).
+This writes the server into `~/.codex/config.toml`, under `[mcp_servers.colophon]` ([Codex's MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)).
 
 ### VS Code
 
@@ -57,15 +65,15 @@ The command writes the server into `~/.codex/config.toml`, under `[mcp_servers.c
 code --add-mcp '{"name":"colophon","type":"stdio","command":"npx","args":["-y","colophon-mcp"]}'
 ```
 
-The command writes the server into the user's profile; a workspace's `.vscode/mcp.json` names it as a key under `servers`, with the same `type`, `command` and `args` ([VS Code's MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)).
+This adds the server to your user profile. To add it to one workspace instead, name it as a key under `servers` in the workspace's `.vscode/mcp.json`, with the same `type`, `command` and `args` ([VS Code's MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)).
 
 ### Cursor
 
-The server is named under `mcpServers` in `~/.cursor/mcp.json` for every project, or in a project's `.cursor/mcp.json` for that one, in the shape Claude Desktop reads, with `"type": "stdio"` beside `command` ([Cursor's MCP documentation](https://cursor.com/docs/context/mcp)).
+Add the server under `mcpServers` in `~/.cursor/mcp.json` for every project, or in a project's `.cursor/mcp.json` for that one. Use the same shape as Claude Desktop, with `"type": "stdio"` beside `command` ([Cursor's MCP documentation](https://cursor.com/docs/context/mcp)).
 
 ### Zed
 
-The server is named under `context_servers` in Zed's settings, which `zed: open settings file` opens ([Zed's MCP documentation](https://zed.dev/docs/ai/mcp)):
+Add the server under `context_servers` in Zed's settings, which the command `zed: open settings file` opens ([Zed's MCP documentation](https://zed.dev/docs/ai/mcp)):
 
 ```json
 {
@@ -80,7 +88,7 @@ The server is named under `context_servers` in Zed's settings, which `zed: open 
 
 ### A cloud session
 
-Claude Code on the web starts the servers a repository's `.mcp.json` names in a session on that one repository, and its default network, Trusted, reaches `registry.npmjs.org` ([Claude Code's cloud environments](https://code.claude.com/docs/en/cloud-environments)), so the repository's `.mcp.json` names it as Claude Desktop's configuration does:
+Claude Code on the web starts the servers named in a repository's `.mcp.json`, for a session on that repository. Its default network, Trusted, reaches `registry.npmjs.org` ([Claude Code's cloud environments](https://code.claude.com/docs/en/cloud-environments)). Name the server in `.mcp.json` as Claude Desktop's configuration does:
 
 ```json
 {
@@ -95,7 +103,7 @@ Claude Code on the web starts the servers a repository's `.mcp.json` names in a 
 
 ## From a release
 
-Each release on the repository's [releases page](https://github.com/tulinmola/colophon-mcp/releases) carries an archive for each of the six platforms, built and tested on a machine of that platform:
+Each release on the [releases page](https://github.com/tulinmola/colophon-mcp/releases) has an archive for each platform, built and tested on a machine of that platform:
 
 | Platform | Archive |
 | --- | --- |
@@ -106,39 +114,52 @@ Each release on the repository's [releases page](https://github.com/tulinmola/co
 | Windows, x86-64 | `colophon-mcp-x86_64-pc-windows-msvc.zip` |
 | Windows, 64-bit ARM | `colophon-mcp-aarch64-pc-windows-msvc.zip` |
 
-An archive holds one folder of its own name, and in it the server, `colophon-mcp`, or `colophon-mcp.exe` on Windows; `roms`, the firmware it reads, as the emulator fetches it; the licence; and `NOTICE`. The firmware is not under the licence: it is the machines' own, carried under the permissions Amstrad and Locomotive Software gave emulators in 1999, which `NOTICE` quotes. A Linux server is linked statically and runs on a Linux of any distribution, whatever its C library; a Windows server runs without Microsoft's Visual C++ runtime installed.
+An archive holds one folder with the archive's name. In it are:
 
-A release is built from commits the published repositories hold, with no change of its own, so [the name of its build](findings.en.md#the-name-of-the-build), which its notes give too, carries no mark, and a finding made on one need not be made again before it leaves.
+- the server, `colophon-mcp`, or `colophon-mcp.exe` on Windows;
+- `roms`, the firmware it reads, as the emulator fetches it;
+- the licence;
+- `NOTICE`.
 
-`SHA256SUMS`, beside the archives, holds their hashes, and GitHub's command line checks that an archive was built by this repository's release workflow:
+The firmware is not under the licence. It is the machines' own, carried under the permissions Amstrad and Locomotive Software gave emulators in 1999, which `NOTICE` quotes.
+
+A Linux server is linked statically, so it runs on any Linux distribution, whatever its C library. A Windows server runs without Microsoft's Visual C++ runtime installed.
+
+A release is built from published commits with no uncommitted changes. So [its build name](findings/index.en.md#the-build-name), which the release notes also give, carries no mark, and a finding made on it can be shared as it is.
+
+### Checking and unpacking an archive
+
+`SHA256SUMS`, beside the archives, holds their hashes. GitHub's command line checks that an archive was built by this repository's release workflow:
 
 ```sh
 gh attestation verify colophon-mcp-aarch64-apple-darwin.tar.gz --repo tulinmola/colophon-mcp
 ```
 
-On macOS or Linux an archive is fetched and unpacked with:
+On macOS or Linux, fetch and unpack an archive with:
 
 ```sh
 curl -fsSLO https://github.com/tulinmola/colophon-mcp/releases/latest/download/colophon-mcp-aarch64-apple-darwin.tar.gz
 tar -xzf colophon-mcp-aarch64-apple-darwin.tar.gz
 ```
 
-and on Windows, in PowerShell, with:
+On Windows, in PowerShell:
 
 ```powershell
 Invoke-WebRequest "https://github.com/tulinmola/colophon-mcp/releases/latest/download/colophon-mcp-x86_64-pc-windows-msvc.zip" -OutFile "colophon-mcp-x86_64-pc-windows-msvc.zip"
 Expand-Archive "colophon-mcp-x86_64-pc-windows-msvc.zip" -DestinationPath .
 ```
 
-`latest/download` takes the newest release; `download/v0.5.2`, or another release's tag, takes that one.
+`latest/download` takes the newest release. `download/v0.5.2`, or another release's tag, takes that release.
 
-A client is given a server unpacked from an archive in place of `npx -y colophon-mcp`: the server's absolute path as the command, and as its arguments `--roms` and the absolute path of the `roms` folder beside it. For the archive for Apple silicon unpacked in `/path/to`, Claude Code's line is
+### Giving an archive's server to a client
+
+Give the client the server's absolute path as the command, in place of `npx -y colophon-mcp`. Give it `--roms` and the absolute path of the `roms` folder beside the server as arguments. For the Apple silicon archive unpacked in `/path/to`, the Claude Code command is:
 
 ```sh
 claude mcp add colophon -- /path/to/colophon-mcp-aarch64-apple-darwin/colophon-mcp --roms /path/to/colophon-mcp-aarch64-apple-darwin/roms
 ```
 
-and Claude Desktop's configuration names it as:
+and Claude Desktop's configuration is:
 
 ```json
 {
@@ -151,11 +172,11 @@ and Claude Desktop's configuration names it as:
 }
 ```
 
-In JSON a Windows path is written with its backslashes doubled.
+In JSON, double the backslashes of a Windows path.
 
 ## The firmware
 
-The server is started with the directory its firmware is read from, `--roms`. The npm package gives it its own, and an archive carries it in `roms`. A server built from its source, as the [README](https://github.com/tulinmola/colophon-mcp#building) says, reads the firmware the emulator's `make roms` fetches into a checkout beside it:
+The server reads its firmware from the directory given with `--roms`. The npm package gives it its own, and an archive carries it in `roms`. A server built from source, as the [README](https://github.com/tulinmola/colophon-mcp#building) explains, reads the firmware that the emulator's `make roms` fetches into its checkout:
 
 ```sh
 target/release/colophon-mcp --roms ../colophon-emulator/roms
@@ -166,28 +187,46 @@ target/release/colophon-mcp --roms ../colophon-emulator/roms
 | `cpc6128.rom`, `cpc664.rom`, `cpc464.rom` | Each CPC's operating system, followed by BASIC |
 | `amsdos.rom` | AMSDOS, for the machines with a disc interface |
 | `spectrum48.rom` | The 48K's ROM |
-| `spectrumplus2-0.rom`, `spectrumplus2-1.rom` | A +2's two 16K ROMs: the editor's, and 48K BASIC |
+| `spectrumplus2-0.rom`, `spectrumplus2-1.rom` | The +2's two 16K ROMs: the editor's, and 48K BASIC |
 
-A file is read when a machine that needs it is opened, so a missing one is reported then, by name, and nothing else is refused for it. A file must be the size of the firmware it is named for, as the emulator's command line also requires.
+The server reads a file when it opens a machine that needs it. So a missing file is reported then, by name, and nothing else is refused because of it. A file must be the size of the firmware it is named for, as the emulator's command line also requires.
 
-## What it lacks
+## Protocol versions
 
-No package manager but npm carries the server, and neither the protocol's registry nor a client's own catalogue lists it: each client is given its command by hand. The package wants Node.js, for `npx`; without it, a release's archive serves.
+The server speaks the protocol's revisions 2026-07-28, 2025-11-25 and 2025-06-18:
 
-The package carries every platform's server where a client needs one, so the first `npx -y colophon-mcp` fetches about 12 MB, which unpack to about 36 MB, and a client that waits little for a server to start may give up on it the first time.
+- **A request that names its revision in its `_meta`**, as every request does in 2026-07-28, is answered in that revision. This includes `server/discover`.
+- **A client that opens with `initialize`** is answered in 2025-11-25 or 2025-06-18, as it asks, and in 2025-11-25 if it asks for any other.
+- **A request in a revision the server does not speak** is refused, with the list of those it does.
 
-`npx` keeps npm's own process running beside each server it starts, for as long as the server runs: about 94 MB on the machine this was written on, under Node 26, where the server held about 6 MB before it was given a machine.
+## What the package lacks
 
-The package's launcher gives its own process to the server ([`process.execve`](https://nodejs.org/api/process.html#processexecvefile-args-env)) on Linux and macOS under Node 22.15 or later, save 23.0 to 23.10, and elsewhere, Windows among them, stays beside the server, about 51 MB more. The release workflow checks it, and 0.5.1's release found it so on Linux and macOS, each on x86-64 and on 64-bit ARM, under Node 24; no release has been tried under Node 22.
+**Few ways to install it.** Only npm carries the server. Neither the protocol's registry nor any client's catalogue lists it, so you give each client its command by hand.
 
-That cost is paid once: an agent that wants many machines needs one server, which holds as many as are asked for and runs them at once, and a release's archive starts the server with no Node at all.
+**Node.js for `npx`.** Without Node.js, use a release's archive, which starts the server directly.
 
-0.1.0 carries no record of where it was built. npm trusts a workflow to publish a package only once the package exists ([`npm trust`](https://docs.npmjs.com/cli/v12/commands/npm-trust)), so 0.1.0 was published by hand, from the release's archives, whose attestations vouch for the archives its servers were taken from.
+**A large first fetch.** The package holds every platform's server, so the first `npx -y colophon-mcp` fetches about 12 MB, which unpack to about 36 MB. A client that waits only briefly for a server to start may give up on it the first time.
 
-Claude Code on Linux x86-64 is the one client yet seen to start the package and use it: given `npx -y colophon-mcp`, it fetched 0.1.0 from npm and ran a CPC 6128. The release workflow starts a package through `npx` on each of the six platforms before it publishes it, as a client would, and holds it to its build's name. 0.1.0, published by hand, was started so on Linux x86-64 alone, and its launcher on the other five in a package of the pull request's own servers. None of the other clients above has been tried with it, nor any client on macOS or Windows.
+**npm's process beside the server.** `npx` keeps npm's own process running beside each server it starts, for as long as the server runs. That process took about 94 MB under Node 26 on the machine this was measured on, where the server took about 6 MB before it opened a machine.
 
-No cloud session has started the server yet. The Trusted network reaches `registry.npmjs.org`, so `npx` should fetch the package there; that has not been tried.
+**The launcher's own process, on some systems.** Where it can, the package's launcher hands its process to the server ([`process.execve`](https://nodejs.org/api/process.html#processexecvefile-args-env)). Elsewhere it stays beside the server, taking about 51 MB more:
 
-No release is notarized by Apple or signed with a certificate Windows trusts. An archive fetched through a browser on macOS is marked as downloaded, and macOS may refuse to run the server unpacked from it, since Apple has not notarized it; `xattr -d com.apple.quarantine colophon-mcp`, in the server's folder, lifts the mark. An archive fetched with `curl`, as above, is not marked.
+| System | Node.js | The launcher |
+| --- | --- | --- |
+| Linux, macOS | 22.15 or later, except 23.0 to 23.10 | Hands its process to the server |
+| Linux, macOS | Any other | Stays beside the server |
+| Windows | Any | Stays beside the server |
 
-Any other platform builds the server from its source, against a checkout of the emulator beside it, as the [README](https://github.com/tulinmola/colophon-mcp#building) says.
+The release workflow checks the handover under Node 24, on Linux and macOS and on both processors. No release has been tried under Node 22.
+
+These costs are paid once per server. One server holds as many machines as an agent opens, and runs them at once.
+
+**No build record for 0.1.0.** npm lets a workflow publish a package only once the package exists ([`npm trust`](https://docs.npmjs.com/cli/v12/commands/npm-trust)). So 0.1.0 was published by hand, from the release's archives, and the archives' attestations vouch for the servers it holds.
+
+**Few clients tried.** Claude Code on Linux x86-64 is the only client yet seen to start the package and use it: given `npx -y colophon-mcp`, it fetched 0.1.0 and ran a CPC 6128. None of the other clients above has been tried, nor any client on macOS or Windows. Before publishing a package, the release workflow starts it through `npx` on each of the six platforms, as a client would, and checks its build name. 0.1.0, published by hand, was started that way on Linux x86-64 only.
+
+**No cloud session tried.** No cloud session has started the server yet. The Trusted network reaches `registry.npmjs.org`, so `npx` should fetch the package there, but that is untried.
+
+**No signed releases.** No release is notarized by Apple or signed with a certificate Windows trusts. macOS marks an archive fetched through a browser as downloaded, and may refuse to run the server unpacked from it. To lift the mark, run `xattr -d com.apple.quarantine colophon-mcp` in the server's folder. An archive fetched with `curl`, as above, is not marked.
+
+**Other platforms.** On any other platform, build the server from source, against a checkout of the emulator beside it, as the [README](https://github.com/tulinmola/colophon-mcp#building) explains.

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="220" viewBox="0 0 720 220">
+<style>
+text { font-family: ui-serif, Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif; font-size: 12px; fill: #221f1a }
+.quiet { fill: #6d6555 }
+.rule { stroke: #6d6555; stroke-width: 1; fill: none }
+.trace { stroke: #221f1a; stroke-width: 1.5; fill: none }
+.ink { fill: #221f1a }
+.blue { fill: #00697f; fill-opacity: 0.45 }
+.amber { fill: #9a5b00; fill-opacity: 0.45 }
+.red { fill: #8a3324 }
+.empty { fill: none; stroke: #6d6555; stroke-opacity: 0.6 }
+.red-words { fill: #8a3324 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6e1d7 }
+  .quiet { fill: #9a9384 }
+  .rule { stroke: #9a9384 }
+  .trace { stroke: #e6e1d7 }
+  .ink { fill: #e6e1d7 }
+  .blue { fill: #55c8e0 }
+  .amber { fill: #f0b055 }
+  .red { fill: #d3866a }
+  .empty { stroke: #9a9384 }
+  .red-words { fill: #d3866a }
+}
+</style>
+<line class="trace" x1="30" y1="100" x2="294" y2="100"/>
+<text text-anchor="start" x="30" y="92">machine_open, run 78 frames</text>
+<line class="trace" x1="294" y1="100" x2="314" y2="60"/>
+<line class="trace" x1="314" y1="60" x2="500" y2="60"/>
+<text text-anchor="start" x="322" y="52">type "PRINT 2+2\n"</text>
+<text class="quiet" text-anchor="end" x="500" y="76">tick 10934129</text>
+<text class="quiet" text-anchor="start" x="510" y="64">journal: 3 entries</text>
+<line class="trace" x1="294" y1="100" x2="314" y2="140"/>
+<line class="trace" x1="314" y1="140" x2="500" y2="140"/>
+<text text-anchor="start" x="322" y="132">type "PRINT 3+3\n"</text>
+<text class="quiet" text-anchor="end" x="500" y="156">tick 10934129</text>
+<text class="quiet" text-anchor="start" x="510" y="144">journal: 3 entries</text>
+<circle class="ink" cx="294" cy="100" r="4"/>
+<text class="quiet" text-anchor="end" x="286" y="120">state-1, kept at tick 6141805</text>
+<line class="rule" x1="30" y1="190" x2="500" y2="190"/>
+<line class="rule" x1="30" y1="186" x2="30" y2="194"/>
+<text class="quiet" text-anchor="middle" x="30" y="208">0</text>
+<line class="rule" x1="294" y1="186" x2="294" y2="194"/>
+<text class="quiet" text-anchor="middle" x="294" y="208">6141805</text>
+<line class="rule" x1="500" y1="186" x2="500" y2="194"/>
+<text class="quiet" text-anchor="middle" x="500" y="208">10934129</text>
+</svg>

@@ -1,80 +1,133 @@
 ---
 title: The MCP server
-description: Old machines handed to an agent over the Model Context Protocol, to stand up, run, stop, watch, read, write and keep, and every request kept in a journal a finding is made again from.
+description: An MCP server that lets an AI agent open, run, stop and read emulated Amstrad CPCs and ZX Spectrums, and reproduce every result from a journal.
 ---
 
-An agent has no eyes on the glass and no fingers on the keys, and what it learns of a machine is what it asks for. This server is where it asks. It speaks the [Model Context Protocol](https://modelcontextprotocol.io) over its standard input and output, to one client at a time, and holds as many machines as that client stands up, each behind a handle of its own.
+An agent has no eyes on the glass and no fingers on the keys, and what it learns of a machine is what it asks for. This server is where it asks. It runs emulated Amstrad CPCs and ZX Spectrums for an AI agent, over the [Model Context Protocol](https://modelcontextprotocol.io). The agent opens a machine, runs it, types at it, stops it where it wants, and reads its memory and its screen.
+
+## A first session
+
+Your agent sends the server's requests itself: you ask it in words, such as "open a 6128 and type PRINT 2+2". The pages show the requests so that you can see what it can ask.
+
+These four requests open a CPC 6128, wait for BASIC, type a line and take a screenshot. Each is a `tools/call` request: the tool's `name` and its `arguments`.
+
+Open a machine. The answer gives its handle, which every later request uses:
+
+```json
+{"name": "machine_open", "arguments": {"machine": "cpc6128"}}
+```
+
+```json
+{
+  "handle": "cpc6128-1",
+  "machine": "cpc6128",
+  "tick": 0
+}
+```
+
+Run it for 78 frames, about 1.5 seconds of the machine's time, while its firmware starts:
+
+```json
+{"name": "run", "arguments": {"handle": "cpc6128-1", "frames": 78}}
+```
+
+```json
+{
+  "ticks": 6141805,
+  "frames": 78,
+  "stopped": "frames"
+}
+```
+
+Type a line of BASIC. `\n` presses RETURN:
+
+```json
+{"name": "type", "arguments": {"handle": "cpc6128-1", "text": "PRINT 2+2\n"}}
+```
+
+Take a screenshot:
+
+```json
+{"name": "monitor", "arguments": {"handle": "cpc6128-1"}}
+```
+
+```json
+{
+  "width": 768,
+  "height": 544,
+  "whole": true
+}
+```
+
+![A CPC 6128's monitor after PRINT 2+2: the start-up message, Ready, the typed line, 4 and Ready again, in yellow on blue](pictures/monitor.png)
+
+A machine runs only when a request asks it to, and no clock decides how far. So the same requests, on the same build with the same files, always give the same answers.
+
+## The machines
+
+| Name | Machine |
+| --- | --- |
+| `cpc464` | Amstrad CPC 464 |
+| `cpc664` | Amstrad CPC 664 |
+| `cpc6128` | Amstrad CPC 6128 |
+| `spectrum48` | Sinclair ZX Spectrum 48K |
+| `spectrumplus2` | Sinclair ZX Spectrum +2, the grey 128K model |
+
+`machine_open` takes one of these names, and has no default. Several machines can be open at once, each with its own handle, so an agent can run two releases of a game side by side.
 
 ## The pages
 
-- [Installing the server](install.en.md): the package, the releases, and the line each client is given.
-- [Tasks](tasks.en.md): worked examples, request by request.
-- [Machines](machines.en.md): standing a machine up, reading and writing what it holds, discs, tapes and snapshots.
-- [Running](running.en.md): ticks, frames, steps, calls, keys and typing.
-- [Conditions](conditions.en.md): stopping, gathering and counting what a run does.
-- [Memory](memory.en.md): addresses and locations, and reading, searching, comparing and disassembling.
-- [Pictures](pictures/index.en.md): the monitor, and a CPC's memory drawn.
-- [States and findings](findings.en.md): states, state files, the journal and the build's name.
-- [Limits](limits.en.md): what the server does not do, and what that costs.
-- [Evidence](evidence.en.md): the tests that hold these pages.
+Start with [Installing](install.en.md), then [Tasks](tasks/index.en.md). The other pages explain what the tools do and how they fit together.
 
-## The tools
-
-| Tool | What it does | Page |
+| Page | What it covers | Tools |
 | --- | --- | --- |
-| `machine_open` | Stands a machine up, from power-on, a snapshot or a state file | [Machines](machines.en.md) |
-| `machine_list` | Names the machines standing and the states kept of each | [Machines](machines.en.md) |
-| `machine_close` | Puts a machine away, with its states | [Machines](machines.en.md) |
-| `run` | Runs by frames or ticks, stopping, gathering or counting | [Running](running.en.md) |
-| `step` | Runs by instructions | [Running](running.en.md) |
-| `call` | Runs a routine of the machine's own until it returns | [Running](running.en.md) |
-| `type` | Types text at the keyboard | [Running](running.en.md) |
-| `inspect` | Reads the machine's registers and chips by path | [Machines](machines.en.md) |
-| `set` | Writes them | [Machines](machines.en.md) |
-| `peek` | Reads memory | [Memory](memory.en.md) |
-| `poke` | Writes memory | [Memory](memory.en.md) |
-| `find` | Searches memory for bytes or text | [Memory](memory.en.md) |
-| `compare` | Lists where memory differs from a state or another machine | [Memory](memory.en.md) |
-| `disassemble` | Reads memory as instructions | [Memory](memory.en.md) |
-| `monitor` | Shows the picture on the monitor | [Pictures](pictures/index.en.md) |
-| `screen` | Draws a CPC's memory as a picture | [Pictures](pictures/index.en.md) |
-| `disc_insert` | Puts a disc in a CPC's drive | [Machines](machines.en.md) |
-| `disc_save` | Writes a CPC's disc out as an image | [Machines](machines.en.md) |
-| `tape_insert` | Puts a tape in the deck | [Machines](machines.en.md) |
-| `snapshot_save` | Writes the machine to a snapshot | [Machines](machines.en.md) |
-| `state_keep` | Keeps the machine as it stands | [States and findings](findings.en.md) |
-| `state_restore` | Puts it back there | [States and findings](findings.en.md) |
-| `state_save` | Writes a state to a file | [States and findings](findings.en.md) |
-| `state_drop` | Lets a state go | [States and findings](findings.en.md) |
-| `journal` | Lists what has been done to the machine | [States and findings](findings.en.md) |
+| [Installing](install.en.md) | Adding the server to your client | |
+| [Tasks](tasks/index.en.md) | Worked examples, from reaching BASIC to finding where a program keeps a value | |
+| [Machines](machines.en.md) | Opening machines, reading and writing their registers, discs, tapes and snapshots | `machine_open`, `machine_list`, `machine_close`, `inspect`, `set`, `disc_insert`, `disc_save`, `tape_insert`, `snapshot_save` |
+| [Running](running.en.md) | Running by frames, ticks or instructions, calling routines, pressing keys and typing | `run`, `step`, `call`, `type` |
+| [Conditions](conditions/index.en.md) | Stopping a run where something happens, and listing or counting what happens | `until`, `gather` and `count`, in `run` and `call` |
+| [Memory](memory/index.en.md) | Addresses and locations, and reading, writing, searching, comparing and disassembling memory | `peek`, `poke`, `find`, `compare`, `disassemble` |
+| [Pictures](pictures/index.en.md) | The screen, and a CPC's memory drawn as a picture | `monitor`, `screen` |
+| [States and findings](findings/index.en.md) | Keeping and restoring a machine, state files, the journal and the build name | `state_keep`, `state_restore`, `state_save`, `state_drop`, `journal` |
+| [Limits](limits.en.md) | What the server does not do, and what that costs you | |
+| [Evidence](evidence.en.md) | The tests that check these pages | |
 
-Each tool's description is the reference for calling it, and an agent reads the descriptions from the server. Beside the descriptions the server sends its instructions, which a client may set before the model as a session opens: what the tools are for, and what holds across them.
+Your client also reads two things from the server. Each tool's description is the reference for calling it. The server's instructions say what the tools are for and what holds across them; a client may give them to the agent, as Claude Code does.
 
-## The terms
+## Terms
 
 | Term | Meaning |
 | --- | --- |
-| Handle | A machine's name in the server, given by `machine_open`: `cpc6128-1` |
-| Tick | One cycle of a machine's clock |
-| Frame | One picture on the monitor, ended by its retrace |
-| Address | Where the processor reaches a byte: `&C123` |
-| Location | A byte of one of the machine's memories, whatever is paged in: `ram &1C123` |
-| Condition | What a run stops at, gathers or counts |
+| Handle | The name `machine_open` gives a machine, such as `cpc6128-1` |
+| Tick | One cycle of the machine's clock |
+| Frame | One picture on the monitor, ended by the retrace that returns the beam to the top |
+| Address | A byte as the processor reaches it in its 64K, such as `&C000`, through whatever is paged in |
+| Location | A byte of one of the machine's memories, such as `ram &1C123`, whatever is paged in |
+| Condition | What a run watches for: an instruction, a memory access, a port or a chip's register |
 | Match | One time a condition is met |
-| Place | Where a count tallies matches: an address, a location, a port or a register |
-| Range | Places of one kind that follow one another |
-| Capture | What a match reads from the machine as it is made |
-| State | The machine as it stood, kept in the server's memory |
-| State file | A state written to a file, for the build that wrote it |
-| Journal | The requests that changed a machine, in order, with their ticks |
+| State | A copy of a machine, kept in the server's memory to return to |
+| State file | A state saved to a file, which only the build that wrote it opens |
+| Journal | The requests that changed a machine, in order, each with its tick |
 | Build name | The server's version and the commits it was built from |
+| Finding | What an agent learns about a program, with what it takes to check it again: the files by their hashes, the build name and the journal |
 
-## How numbers are written
+### Chips and manuals
 
-An answer writes an address or a port in hexadecimal after `&`, `&BB06`, and a byte a run gathers the same way, `&3E`, as a CPC's own manuals write them. A location is its memory's name and its offset, `ram &1C123`, with five digits past `&FFFF`. A register of a PSG or a 6845 is a number, `7` or `12`, as SOFT 968 and the chip's datasheet number them.
+| Name | What it is |
+| --- | --- |
+| 6845 | A CPC's video chip, the CRTC, which times its picture |
+| Gate Array | A CPC's chip that sets the screen's mode and colours, and pages its ROMs in and out |
+| PPI | A CPC's 8255, which joins the processor to the PSG, the keyboard and the cassette |
+| PSG | The sound chip of a CPC and a +2, an AY-3-8912 |
+| ULA | A Spectrum's chip that draws the picture and reads the keyboard and the tape |
+| AMSDOS | The disc system in the ROM of a 664 and a 6128 |
+| SOFT 968 | Amstrad's manual of the CPC's firmware |
+| The Compendium | Longshot's study of the 6845's types, the Amstrad CPC CRTC Compendium |
 
-The bytes `peek`, `compare` and `disassemble` answer are pairs of hexadecimal digits, as `poke` and `find` take them. `inspect` and `set` answer in numbers, `true` or `false`, and an enumeration's name.
+## Numbers
 
-## The protocol
+Addresses, ports and bytes are written in hexadecimal after `&`, as Amstrad's manuals write them: `&C000` is 49152. A location adds its memory's name, `ram &1C123`, with 5 digits past `&FFFF`.
 
-A request that names its revision in its `_meta`, as the 2026-07-28 revision has every request do, is answered in the revision it names, `server/discover` among them. A client that opens with `initialize` instead is answered in 2025-11-25 or 2025-06-18, as it asks, and in 2025-11-25 if it asks for any other. A request in a revision the server does not speak is refused with the ones it does.
+A register of the PSG or the 6845 is a decimal number, `7` or `12`, as SOFT 968 and the chips' datasheets number them.
+
+The bytes that `peek`, `compare` and `disassemble` answer with, and that `poke` and `find` take, are strings of hexadecimal pairs: `C341B9`. `inspect` and `set` use JSON numbers, `true` and `false`, and an enumeration's names.

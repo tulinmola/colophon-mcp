@@ -4,9 +4,13 @@
 // every field shown must be in the server's answer, as shown, and an array
 // shown must be its answer's, element for element, unless it ends in "…",
 // when its other elements are some of the answer's, in order. Every request
-// must succeed, and the pictures after it are every image it answers, byte
-// for byte. Each page's examples run in order on a server of their own, on
-// the firmware the emulator fetches, which `make test-firmware` asks for.
+// must succeed, and the PNGs after it are every image it answers, byte for
+// byte. An SVG after it is a diagram, and must be what diagrams.rs draws
+// there, byte for byte. Each page's examples run in order on a server of
+// their own, on the firmware the emulator fetches, which `make test-firmware`
+// asks for.
+
+mod diagrams;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -31,14 +35,15 @@ struct Example {
     request: Value,
     answer: Option<Value>,
     pictures: Vec<PathBuf>,
+    diagrams: Vec<PathBuf>,
 }
 
-fn pages(directory: &Path, found: &mut Vec<PathBuf>) {
+fn files(directory: &Path, extension: &str, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("the docs folder reads") {
         let path = entry.expect("an entry").path();
         if path.is_dir() {
-            pages(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "md") {
+            files(&path, extension, found);
+        } else if path.extension().is_some_and(|other| other == extension) {
             found.push(path);
         }
     }
@@ -75,10 +80,12 @@ fn examples(page: &Path) -> Vec<Example> {
                         request: value,
                         answer: None,
                         pictures: Vec::new(),
+                        diagrams: Vec::new(),
                     });
                 } else if let Some(example) = examples.last_mut()
                     && example.answer.is_none()
                     && example.pictures.is_empty()
+                    && example.diagrams.is_empty()
                 {
                     example.answer = Some(value);
                 } else {
@@ -103,6 +110,7 @@ fn examples(page: &Path) -> Vec<Example> {
                 };
                 let picture = page.parent().expect("a folder").join(target);
                 match examples.last_mut() {
+                    Some(example) if target.ends_with(".svg") => example.diagrams.push(picture),
                     Some(example) => example.pictures.push(picture),
                     None => _ = unanswered.get_or_insert(number),
                 }
@@ -219,6 +227,22 @@ impl Server {
         message
     }
 
+    fn call(&mut self, place: &str, request: Value) -> Value {
+        let mut response = self.request("tools/call", request);
+        let result = response["result"].take();
+        assert!(
+            response["error"].is_null() && result["isError"] != true,
+            "{place}: the server refused it: {response} {result}"
+        );
+        result
+    }
+
+    fn peek(&mut self, place: &str, handle: &str, address: &str) -> Value {
+        let arguments = json!({"handle": handle, "address": address, "length": 1});
+        let result = self.call(place, json!({"name": "peek", "arguments": arguments}));
+        result["structuredContent"].clone()
+    }
+
     fn finish(mut self) -> ExitStatus {
         drop(self.input.take());
         let started = Instant::now();
@@ -246,14 +270,10 @@ impl Drop for Server {
 fn replay(page: &Path, examples: &[Example], roms: &Path, write_figures: bool) {
     let directory = std::env::temp_dir().join(format!("colophon-mcp-docs-{}", std::process::id()));
     let mut server = Server::start(roms, directory);
+    let mut answers = Vec::new();
     for example in examples {
         let place = format!("{}:{}", page.display(), example.line);
-        let response = server.request("tools/call", example.request.clone());
-        let result = &response["result"];
-        assert!(
-            response["error"].is_null() && result["isError"] != true,
-            "{place}: the server refused it: {response}"
-        );
+        let result = server.call(&place, example.request.clone());
         if let Some(shown) = &example.answer {
             let answered = &result["structuredContent"];
             assert!(
@@ -263,7 +283,7 @@ fn replay(page: &Path, examples: &[Example], roms: &Path, write_figures: bool) {
         }
         let images: Vec<Vec<u8>> = result["content"]
             .as_array()
-            .unwrap_or_else(|| panic!("{place}: no content in {response}"))
+            .unwrap_or_else(|| panic!("{place}: no content in {result}"))
             .iter()
             .filter(|content| content["type"] == "image")
             .map(|image| {
@@ -293,6 +313,25 @@ fn replay(page: &Path, examples: &[Example], roms: &Path, write_figures: bool) {
                 picture.display()
             );
         }
+        answers.push(result["structuredContent"].clone());
+        for diagram in &example.diagrams {
+            let name = diagram.file_name().expect("a file").to_string_lossy();
+            let drawn = diagrams::draw(&name, &answers, &mut |handle, address| {
+                server.peek(&place, handle, address)
+            });
+            if write_figures {
+                fs::write(diagram, &drawn).expect("the diagram is written");
+                continue;
+            }
+            let shown = fs::read_to_string(diagram).unwrap_or_else(|problem| {
+                panic!("{place}: {} does not read: {problem}", diagram.display())
+            });
+            assert!(
+                shown == drawn,
+                "{place}: {} is not what the server's answers draw; `make figures` draws it again",
+                diagram.display()
+            );
+        }
     }
     let status = server.finish();
     assert!(
@@ -312,19 +351,27 @@ fn every_example_on_a_page_is_what_the_server_answers() {
         roms.display()
     );
     let write_figures = std::env::var_os("COLOPHON_MCP_WRITE_FIGURES").is_some();
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
     let mut found = Vec::new();
-    pages(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("docs"),
-        &mut found,
-    );
+    files(&docs, "md", &mut found);
     found.sort();
     let mut replayed = 0;
+    let mut drawn = Vec::new();
     for page in &found {
         let examples = examples(page);
         if !examples.is_empty() {
             replay(page, &examples, &roms, write_figures);
             replayed += 1;
+            drawn.extend(examples.into_iter().flat_map(|example| example.diagrams));
         }
     }
     assert!(replayed > 0, "no page gives an example");
+    let mut diagrams = Vec::new();
+    files(&docs, "svg", &mut diagrams);
+    diagrams.sort();
+    drawn.sort();
+    assert_eq!(
+        drawn, diagrams,
+        "every diagram is drawn after an example on its page"
+    );
 }

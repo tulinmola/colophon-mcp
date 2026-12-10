@@ -4,17 +4,32 @@
 
 A book could pass through several hands before it was finished. The text was copied, the rubrics and the pictures were set in, and the copy was often corrected, sometimes against another — by the scribe who made it, or by an older monk.
 
-The [emulator](https://github.com/tulinmola/colophon-emulator) runs the machines of the 8-bit era from the inside, the [player](https://github.com/tulinmola/colophon-player) is where a person watches one run, and the [archive](https://github.com/tulinmola/colophon-archive) is where what was found is written down. This is where another reader is let in: an agent, which has no eyes on the glass and no fingers on the keys, and so asks the machine for all of it — to run, to stop, to type, to show its picture and what it holds. It asks through the [Model Context Protocol](https://modelcontextprotocol.io), and it may stand up as many machines at once as its question needs, so that a game's releases for two machines can be read side by side.
+The [emulator](https://github.com/tulinmola/colophon-emulator) runs the machines of the 8-bit era from the inside, the [player](https://github.com/tulinmola/colophon-player) is where a person watches one run, and the [archive](https://github.com/tulinmola/colophon-archive) is where what was found is written down. This is where another reader is let in: an agent, which has no eyes on the glass and no fingers on the keys, and so asks the machine for all of it — to run, to stop, to type, to show its picture and what it holds. It asks through the [Model Context Protocol](https://modelcontextprotocol.io), and it may open as many machines at once as its question needs, so that a game's releases for two machines can be read side by side.
 
 What it finds is not the record. A finding is to reach the archive as something the machine can be asked again — the copy it was read from, named by its hash, the build it ran on, and what was done to it and at which tick — and since nothing in the machine consults a clock, the same questions will get the same answers for whoever asks them next.
 
-The protocol will change and the machines will not. That is why it is spoken here and not in the emulator.
+The protocol will change and the machines will not. That is why the protocol is spoken here, and not in the emulator.
+
+## Using it
+
+Add the server to Claude Code with:
+
+```sh
+claude mcp add colophon -- npx -y colophon-mcp
+```
+
+[Installing the server](docs/install.en.md) gives the command for other clients, and [Tasks](docs/tasks/index.en.md) shows what an agent asks it.
 
 ## Building
 
-The server needs no building: the npm package `colophon-mcp` carries it built for six platforms, with its firmware, as each release here does, and [installing it](docs/install.en.md) says how a client starts it.
+You need not build the server to use it: the npm package `colophon-mcp` holds it built for six platforms, with its firmware, as each release here does.
 
-Building it takes Rust through rustup, which fetches the toolchain `rust-toolchain.toml` pins on first use, a C compiler, libclang for bindgen to read the emulator's headers with, and a checkout of [the emulator](https://github.com/tulinmola/colophon-emulator) standing beside this one; `EMULATOR_DIR` names another. For Windows on 64-bit ARM, Microsoft's cl 19.52.37029 at /O2, the level the build asks for, can lose a field set just after its struct is zeroed, and a server built with it powers every CPC on without its lower ROM. `CC_aarch64_pc_windows_msvc=clang-cl` has clang-cl compile the C instead, as the release workflow does; it comes with the LLVM that supplies libclang.
+To build it you need:
+
+- Rust through rustup, which fetches the toolchain `rust-toolchain.toml` pins the first time;
+- a C compiler;
+- libclang, for bindgen to read the emulator's headers with;
+- a checkout of [the emulator](https://github.com/tulinmola/colophon-emulator) beside this one, or another named by `EMULATOR_DIR`.
 
 ```sh
 make                  # build
@@ -24,26 +39,58 @@ make test-sanitized   # the tests under AddressSanitizer and UBSan
 make test-firmware    # the firmware, against the emulator's command line
 make test-disassembly # the disassembler, against two disassemblies and a manual made elsewhere
 make test-inspector   # the server against the protocol's own Inspector
+make figures          # the pages' pictures and diagrams, drawn again from the server's answers
 ```
 
-`make check` also wants clang-format and clang-tidy. The check workflow pins the release it runs, because another may format differently or find other things. `make test-sanitized` wants a C compiler with AddressSanitizer and UBSan. `make test-firmware` has the emulator fetch its firmware, by the hashes it pins, and the programs it runs, a `.z80` and a `.szx` among them, and build its command line. `make test-disassembly` has the emulator fetch its firmware too, and fetches SkoolKit, The Complete Spectrum ROM Disassembly and the text of SOFT 968 by the hashes the Makefile pins, which wants curl, tar, sha256sum or shasum, and Python 3. `make test-inspector` fetches the Inspector through npx, which wants Node 22.23.4, 24.22.1 or 26.12.1, or later in each line.
+Some targets need more:
+
+- **`make check`** needs clang-format and clang-tidy. The check workflow pins the release it runs, because another may format differently or find other things.
+- **`make test-sanitized`** needs a C compiler with AddressSanitizer and UBSan.
+- **`make test-firmware`** has the emulator fetch its firmware, by the hashes it pins, and the programs it runs, a `.z80` and a `.szx` among them, and build its command line.
+- **`make test-disassembly`** has the emulator fetch its firmware too. It fetches SkoolKit, The Complete Spectrum ROM Disassembly and the text of SOFT 968, by the hashes the Makefile pins, and needs curl, tar, sha256sum or shasum, and Python 3.
+- **`make test-inspector`** fetches the Inspector through npx, which needs Node 22.23.4, 24.22.1 or 26.12.1, or later in each line.
+
+**Windows on 64-bit ARM.** Microsoft's cl 19.52.37029 at /O2, the level the build asks for, can lose a field set just after its struct is zeroed. A server built with it powers every CPC on without its lower ROM. `CC_aarch64_pc_windows_msvc=clang-cl` has clang-cl compile the C instead, as the release workflow does. It comes with the LLVM that supplies libclang.
 
 ## Releasing
 
-A release is cut from a clean, committed tree: one version, then the push. Once, in the two days before the first tag the workflow publishes to npm, the package's trusted publisher is set on npmjs.com, naming this repository and `release.yml`, with `npm publish` allowed.
+A release is cut from a clean, committed tree: one version, then the push.
 
 ```sh
 make version VERSION=0.2.0   # write 0.2.0, commit it and tag the commit v0.2.0
 git push --follow-tags       # push the commit and its tag together
 ```
 
-`make version` writes the version into `Cargo.toml` and `Cargo.lock` and into the two pins the install page gives, `colophon-mcp@` and `download/v`, commits them under the version's name and tags the commit `vX.Y.Z`. It refuses a tree with changes, a version not past the one `Cargo.toml` gives, and an install page that no longer reads both pins. While the version begins with 0, the middle number moves for new work and the last for a fix.
+`make version` writes the version into `Cargo.toml` and `Cargo.lock`, and into the two pins the install page gives, `colophon-mcp@` and `download/v`. It commits them under the version's name and tags the commit `vX.Y.Z`. It refuses:
 
-A tag naming the version `Cargo.toml` gives, `v0.1.0` for 0.1.0, has the release workflow build the server on each of the six platforms, run the tests, the firmware's among them, there against the server it packs, and publish the archives with their hashes and GitHub's attestations of where each was built. It lays the archives' servers out as the npm package, by `npm/assemble.sh`, starts the package through npx on each of the six platforms and holds it to the build's name, and publishes it before the archives, by [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm takes the publish from the workflow the package's settings on npmjs.com name, so the repository keeps no npm token, and records where the package was built. npm trusts a workflow only with a package that already exists, so 0.1.0 was published by hand, from the release's archives; and a trusted publisher newly set on npmjs.com expires, and can no longer be used or edited, unless its first publish comes within two days, so the package's, naming this repository and `release.yml`, is set in the two days before the tag that first publishes with it. A trusted publisher newly set allows `npm publish`, which the workflow runs, only when its settings say so, and the package's is set to allow it. The package carries the name the MCP Registry knows a server by, `mcpName`, as the registry's [quickstart](https://modelcontextprotocol.io/registry/quickstart) asks. A pull request that changes the workflow, `NOTICE`, the package or `tests/build-name.sh` builds the archives and the package and tests the servers they carry, and publishes nothing.
+- a tree with changes;
+- a version not past the one `Cargo.toml` gives;
+- an install page that no longer has both pins.
+
+While the version begins with 0, the middle number moves for new work and the last for a fix.
+
+A tag naming the version `Cargo.toml` gives, `v0.1.0` for 0.1.0, starts the release workflow. The workflow:
+
+1. builds the server on each of the six platforms, and runs the tests there, the firmware's among them, against the server it packs;
+2. lays the archives' servers out as the npm package, with `npm/assemble.sh`;
+3. starts the package through npx on each of the six platforms, and checks its build name;
+4. publishes the package, then the archives with their hashes and GitHub's attestations of where each was built.
+
+The package carries `mcpName`, the name the MCP Registry knows a server by, as the registry's [quickstart](https://modelcontextprotocol.io/registry/quickstart) asks. A pull request that changes the workflow, `NOTICE`, the package or `tests/build-name.sh` builds the archives and the package and tests their servers, and publishes nothing.
+
+### Trusted publishing
+
+npm takes the publish from the workflow that the package's settings on npmjs.com name, by [trusted publishing](https://docs.npmjs.com/trusted-publishers). So the repository keeps no npm token, and npm records where the package was built. The package's trusted publisher names this repository and `release.yml`, and allows `npm publish`.
+
+- **The first version.** npm trusts a workflow only with a package that already exists, so 0.1.0 was published by hand, from the release's archives.
+- **Setting a publisher.** A trusted publisher newly set on npmjs.com expires, and can no longer be used or edited, unless its first publish comes within two days. So it is set in the two days before the tag that first publishes with it.
+- **Allowing the publish.** A trusted publisher newly set allows `npm publish`, which the workflow runs, only when its settings say so.
 
 ## Where it stands
 
-An agent can stand up any machine the emulator's command line names, from power-on, a snapshot or a state file of the server's own. It can run it by the frame, the tick or the instruction, stopping, gathering and counting what it does on the way; read, write, search, compare and disassemble its memory; see its monitor, and a CPC's memory drawn; type at it and give it its discs and tapes; and keep it, save it, and read the journal it is made again from. The server speaks the protocol's revisions 2026-07-28, 2025-11-25 and 2025-06-18. [The server's pages](docs/index.en.md) tell what it does, and [its limits](docs/limits.en.md) what it does not. The tools to come are to be learned from the colophons that ask for them.
+An agent can open any machine the emulator's command line names, from power-on, a snapshot or a state file of the server's own. It can run the machine by the frame, the tick or the instruction, and stop, gather and count what it does on the way. It can read, write, search, compare and disassemble its memory, see its monitor and a CPC's memory drawn, type at it, and give it its discs and tapes. It can keep the machine, save it, and read the journal it is made again from.
+
+The server speaks the protocol's revisions 2026-07-28, 2025-11-25 and 2025-06-18. [The server's pages](docs/index.en.md) say what it does, and [its limits](docs/limits.en.md) what it does not. The tools to come wait for the game analyses that ask for them.
 
 ## Sources
 

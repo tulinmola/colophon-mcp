@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="416" viewBox="0 0 720 416">
+<style>
+text { font-family: ui-serif, Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif; font-size: 12px; fill: #221f1a }
+.quiet { fill: #6d6555 }
+.rule { stroke: #6d6555; stroke-width: 1; fill: none }
+.trace { stroke: #221f1a; stroke-width: 1.5; fill: none }
+.ink { fill: #221f1a }
+.blue { fill: #00697f; fill-opacity: 0.45 }
+.amber { fill: #9a5b00; fill-opacity: 0.45 }
+.red { fill: #8a3324 }
+.empty { fill: none; stroke: #6d6555; stroke-opacity: 0.6 }
+.red-words { fill: #8a3324 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6e1d7 }
+  .quiet { fill: #9a9384 }
+  .rule { stroke: #9a9384 }
+  .trace { stroke: #e6e1d7 }
+  .ink { fill: #e6e1d7 }
+  .blue { fill: #55c8e0 }
+  .amber { fill: #f0b055 }
+  .red { fill: #d3866a }
+  .empty { stroke: #9a9384 }
+  .red-words { fill: #d3866a }
+}
+</style>
+<text class="quiet" text-anchor="end" x="150" y="20">range</text>
+<text class="quiet" text-anchor="start" x="160" y="20">times its instructions ran</text>
+<text text-anchor="end" x="150" y="40">&amp;0038 to &amp;0038</text>
+<rect class="amber" x="160" y="31" width="1" height="12"/>
+<text text-anchor="start" x="167" y="40">6</text>
+<text text-anchor="end" x="150" y="56">&amp;00B1 to &amp;00E1</text>
+<rect class="amber" x="160" y="47" width="18" height="12"/>
+<text text-anchor="start" x="184" y="56">106</text>
+<text text-anchor="end" x="150" y="72">&amp;00E8 to &amp;00FD</text>
+<rect class="amber" x="160" y="63" width="1" height="12"/>
+<text text-anchor="start" x="167" y="72">11</text>
+<text text-anchor="end" x="150" y="88">&amp;010A to &amp;0137</text>
+<rect class="amber" x="160" y="79" width="4" height="12"/>
+<text text-anchor="start" x="170" y="88">28</text>
+<text text-anchor="end" x="150" y="104">&amp;0149 to &amp;0158</text>
+<rect class="amber" x="160" y="95" width="2" height="12"/>
+<text text-anchor="start" x="168" y="104">12</text>
+<text text-anchor="end" x="150" y="120">&amp;01E2 to &amp;01F9</text>
+<rect class="amber" x="160" y="111" width="3" height="12"/>
+<text text-anchor="start" x="169" y="120">18</text>
+<text text-anchor="end" x="150" y="136">&amp;0209 to &amp;0213</text>
+<rect class="amber" x="160" y="127" width="1" height="12"/>
+<text text-anchor="start" x="167" y="136">9</text>
+<text text-anchor="end" x="150" y="152">&amp;021B to &amp;0226</text>
+<rect class="amber" x="160" y="143" width="1" height="12"/>
+<text text-anchor="start" x="167" y="152">10</text>
+<text text-anchor="end" x="150" y="168">&amp;0883 to &amp;08BC</text>
+<rect class="amber" x="160" y="159" width="31" height="12"/>
+<text text-anchor="start" x="197" y="168">180</text>
+<text text-anchor="end" x="150" y="184">&amp;0D61 to &amp;0D6A</text>
+<rect class="amber" x="160" y="175" width="1" height="12"/>
+<text text-anchor="start" x="167" y="184">7</text>
+<text text-anchor="end" x="150" y="200">&amp;1BBF to &amp;1BC2</text>
+<rect class="amber" x="160" y="191" width="73" height="12"/>
+<text text-anchor="start" x="239" y="200">416</text>
+<text text-anchor="end" x="150" y="216">&amp;1BC5 to &amp;1BD9</text>
+<rect class="amber" x="160" y="207" width="440" height="12"/>
+<text text-anchor="start" x="606" y="216">2494</text>
+<text text-anchor="end" x="150" y="232">&amp;1BF6 to &amp;1BF7</text>
+<rect class="amber" x="160" y="223" width="73" height="12"/>
+<text text-anchor="start" x="239" y="232">416</text>
+<text text-anchor="end" x="150" y="248">&amp;1CE1 to &amp;1CE6</text>
+<rect class="amber" x="160" y="239" width="146" height="12"/>
+<text text-anchor="start" x="312" y="248">829</text>
+<text text-anchor="end" x="150" y="264">&amp;1D22 to &amp;1D24</text>
+<rect class="amber" x="160" y="255" width="110" height="12"/>
+<text text-anchor="start" x="276" y="264">624</text>
+<text text-anchor="end" x="150" y="280">&amp;1D40 to &amp;1D7E</text>
+<rect class="amber" x="160" y="271" width="26" height="12"/>
+<text text-anchor="start" x="192" y="280">153</text>
+<text text-anchor="end" x="150" y="296">&amp;1E9D to &amp;1EA2</text>
+<rect class="amber" x="160" y="287" width="146" height="12"/>
+<text text-anchor="start" x="312" y="296">832</text>
+<text text-anchor="end" x="150" y="312">&amp;1EB2 to &amp;1EB3</text>
+<rect class="amber" x="160" y="303" width="73" height="12"/>
+<text text-anchor="start" x="239" y="312">416</text>
+<text text-anchor="end" x="150" y="328">&amp;20D7 to &amp;20DC</text>
+<rect class="amber" x="160" y="319" width="4" height="12"/>
+<text text-anchor="start" x="170" y="328">24</text>
+<text text-anchor="end" x="150" y="344">&amp;B941 to &amp;B977</text>
+<rect class="blue" x="160" y="335" width="29" height="12"/>
+<text text-anchor="start" x="195" y="344">166</text>
+<text text-anchor="end" x="150" y="360">&amp;BDF4 to &amp;BDF4</text>
+<rect class="blue" x="160" y="351" width="1" height="12"/>
+<text text-anchor="start" x="167" y="360">1</text>
+<rect class="amber" x="160" y="376" width="12" height="12"/>
+<text class="quiet" text-anchor="start" x="178" y="386">lower rom</text>
+<rect class="blue" x="280" y="376" width="12" height="12"/>
+<text class="quiet" text-anchor="start" x="298" y="386">ram</text>
+</svg>

@@ -6,9 +6,22 @@ order: 4
 
 A machine stands still between requests. Only `run`, `step`, `call` and `type` move it, and each says how far it went.
 
-## Ticks
+## Ticks and frames
 
-A tick is one cycle of the machine's clock: 4MHz on a CPC, 3.5MHz on a 48K and 3.546895MHz on a +2. Every request that moves a machine answers with the ticks it ran, the frames the monitor retraced in them, and `tick`, the machine's count since it was stood up, from power-on or from its snapshot.
+A tick is one cycle of the machine's clock:
+
+| Machine | Clock | Standard frame |
+| --- | --- | --- |
+| A CPC | 4MHz | 79872 ticks |
+| `spectrum48` | 3.5MHz | 69888 ticks |
+| `spectrumplus2` | 3.546895MHz | 70908 ticks |
+
+A frame is one picture on the monitor. It ends at the retrace, when the beam returns to the top-left corner. `run` takes either `frames` or `ticks`:
+
+- **By frames**, a run ends just past a retrace, so it leaves a whole picture on the monitor.
+- **By ticks**, a run ends after that many ticks, wherever the beam is. The emulator's command line counts its frames this way, in standard frames.
+
+Every request that moves a machine answers with the ticks it ran, the frames it completed, and `tick`, the machine's count since it was opened:
 
 ```json
 {"name": "machine_open", "arguments": {"machine": "cpc6128"}}
@@ -19,81 +32,121 @@ A tick is one cycle of the machine's clock: 4MHz on a CPC, 3.5MHz on a 48K and 3
 ```
 
 ```json
-{"ticks": 6141805, "frames": 78, "settled": true, "tick": 6141805, "pc": "&B941", "stopped": "frames"}
+{
+  "ticks": 6141805,
+  "frames": 78,
+  "settled": true,
+  "tick": 6141805,
+  "pc": "&B941",
+  "stopped": "frames"
+}
 ```
 
-The same requests on the same machine, the same files and the same build give the same answers. `state_restore` puts a machine back at a tick it stood at before, and a machine stood up from a state file begins at the state's tick.
+`pc` is the address of the next instruction. `settled` is `false` only when the run ended partway through a chain of prefixes, described under [Details](#details).
 
-## Frames
+78 frames took fewer ticks than 78 standard frames. A CPC's 6845 powers on with its registers at 0, and the firmware programs it during the first frame, so the first two frames are short: 1305 and 70227 ticks.
 
-A run goes by `frames` or by `ticks`. A frame is the monitor's: it ends as the retrace sends the beam to the top-left corner, so a run by frames leaves a whole picture. A run by ticks runs that many, which is how the emulator's command line counts its frames:
+The same requests on the same machine, with the same files and the same build, give the same answers. `tick` starts at 0 when a machine is opened, from power-on or from a snapshot. A machine opened from a state file starts at the state's tick. `state_restore` sets it back to the tick the state was kept at.
 
-| Machine | Standard frame |
+## How far one request goes
+
+A run ends between instructions, a few ticks past what was asked if the last instruction runs on.
+
+| Request | Limit |
 | --- | --- |
-| A CPC | 79872 ticks |
-| `spectrum48` | 69888 ticks |
-| `spectrumplus2` | 70908 ticks |
+| `run`, `call`, `type` | 1500 frames, or the ticks of 1500 standard frames |
+| `step` | 100000 instructions |
 
-A CPC's frame is whatever its 6845 is programmed to make, and it may never come. A run by frames is therefore held to twice a standard frame's ticks for each frame asked.
+1500 frames is half a minute of the machine's time. A run by frames is also limited to twice a standard frame's ticks for each frame asked, because a CPC's frame lasts as long as its 6845 is programmed for, and may never come. So a CPC whose frames do not come stops after a minute of its time.
 
-## Where a run ends
+On the computer the server was written on, 1500 of a CPC's frames run in about 6 seconds. That is well inside the minute that a client built on the protocol's TypeScript SDK waits for an answer. 100000 steps take under a second.
 
-A run ends between instructions, a few ticks past what was asked if the instruction standing there runs on. The exception is a chain of `DD` and `FD` prefixes, which is no instruction until it is done: a run that ends inside one answers `"settled": false`.
+## Stepping
 
-A run stops sooner at a `HALT` that leaves interrupts disabled, and answers `"stopped": "halted"`. IFF1, the processor's flip-flop that lets an interrupt in, is clear and shuts it out, and no machine here raises the non-maskable one, so nothing the machine does carries it further. Typing does not stop there, and takes its ticks all the same. A run that begins there runs as asked, halted, unless `set` has written in a non-maskable interrupt, which wakes it, or written the processor as no longer halted.
-
-`step` runs instructions, each to its end and through the response to an interrupt taken there, so a step can land in a handler. A halted processor counts each idle fetch as an instruction.
-
-One request runs at most 1500 frames, or the ticks of 1500 standard frames: half a minute of any machine's time, or a minute of a CPC whose frames do not come. A step runs at most 100000 instructions, under a second. On the machine the server was written on, 1500 of a CPC's frames run in about 6 seconds, well inside the minute a client of the protocol's TypeScript SDK waits for an answer.
-
-## Several machines at once
-
-Each machine runs on a thread of its own, and a request is answered when its machine is done with it. Requests to different machines, sent without waiting for their answers, run at the same time. A long run of one machine holds up nothing asked of another, save a `compare` that names it as `other`.
-
-## Calling a routine
-
-`call` runs a routine the machine holds, as its own `CALL` would. The program counter is pushed where the stack pointer stands, and the call ends when the processor comes back to it with the stack pointer where it was. The machine then stands where it stood, with whatever the routine left in its registers and memory. The values given with a call are written first, as `set` writes them.
-
-A call runs at most 1500 frames, and stops sooner at a condition of `until` or at a `HALT` with interrupts disabled. A processor halted on `HALT` before the call is halted again once the routine returns within it.
-
-The routine is read where the processor reads its address, so beneath a CPC's enabled ROMs a call runs the ROM and not the RAM. A call is refused, and the machine left as it was:
-
-- where the two bytes below SP lie under a CPC's enabled ROM or in a Spectrum's ROM, so that the return address pushed there would not read back;
-- inside a chain of prefixes.
-
-Interrupts stay as they stand. A run by frames ends just past the retrace, which on a CPC's firmware and a 48K's comes inside the handler of the frame's interrupt, with IFF1 clear: a routine called there runs with no interrupt unless it enables them itself. A +2 in its menu stands there with IFF1 set.
+`step` runs whole instructions. If an interrupt is taken at the end of one, the step also runs the processor's response to it, so a step can end inside an interrupt handler. While the processor is halted, each idle fetch counts as an instruction.
 
 ## Keys
 
-`run` takes keys to hold down from its start to its end, on top of whatever the keyboard holds already, and leaves the keyboard holding what it held before. A stretch of a game played with a direction and fire held is a run with those keys, and the next stretch another run. A CPC's firmware still finds a key down at the end of the run that held it and a frame later, and up a frame after that.
+`run` takes `keys` to hold down from the start of the run to its end. They are added to any keys already down, and the keyboard returns to its earlier state after the run. To play a stretch of a game with a direction and fire held, run with those keys; for the next stretch, run again with other keys.
 
-A key goes by the name [the player](https://github.com/tulinmola/colophon-player) prints on it. On a CPC these follow the keys SOFT 968 draws: `SPACE`, `COPY`, `f5` and `(FIRE 2)`. On a Spectrum they follow the legends, `CAPS` and `SYM` among them. A CPC's key may also be given by its firmware number, its line of the matrix times 8 plus its bit, which is the number a game's own code tests.
+A CPC's firmware still finds a key down at the end of the run that held it, and one frame later. It finds it released the frame after that.
+
+Keys go by the names [the player](https://github.com/tulinmola/colophon-player) prints on them:
+
+- **On a CPC**, the keys SOFT 968 draws: `SPACE`, `COPY`, `f5`, `(FIRE 2)`. A key can also be given by its firmware number, its line of the matrix times 8 plus its bit. That is the number a game's own code tests.
+- **On a Spectrum**, the keys' legends, `CAPS` and `SYM` among them.
 
 ## Typing
 
-`type` types text as the emulator's command line types it with `--type`: each character's key is held down, with whatever shift it needs, and then let go.
+`type` types text one character at a time. For each character, the server presses its key, with whatever shift it needs, and then releases it. It keeps the pace of the emulator's command line typing with `--type`.
 
 | | A CPC | `spectrum48` | `spectrumplus2` |
 | --- | --- | --- | --- |
-| Standard frames a key is held | 3 | 3 | 3 |
-| Standard frames a key is let go | 3 | 6 | 6 |
-| Frames the command line waits before typing | 78 | 128 | 89 |
+| Standard frames a key is pressed | 3 | 3 | 3 |
+| Standard frames a key is released | 3 | 6 | 6 |
+| Frames to wait after opening, before typing | 78 | 128 | 89 |
 | Most characters in one request | 250 | 166 | 166 |
 
-The counts are the command line's, measured there. [A CPC's firmware marks a key let go only once two of its scans, a fiftieth of a second apart, have missed it](https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual), and a Spectrum's takes the same key again only once five of its scans have passed. No firmware takes a key before it has started. A 48K's ROM takes none before frame 85, and a +2's menu none before frame 59; once 128 BASIC is chosen, it reads the keyboard 12 frames later, as the command line's documentation measures.
+The frames are the command line's, measured there. The firmware sets the pace:
 
-A newline is RETURN or ENTER. On a CPC a tab, an escape and a backspace are TAB, ESC and DEL. On a Spectrum a backspace and an escape are DELETE and BREAK, CAPS SHIFT with 0 and with SPACE, as the command line types its `\b` and `\e`.
+- [A CPC's firmware marks a key released only once two of its scans, a fiftieth of a second apart, have missed it](https://archive.org/details/SOFT968TheAmstrad6128FirmwareManual).
+- A Spectrum's firmware takes the same key again only once five of its scans have passed.
+- No firmware reads a key before it has started. A 48K's ROM reads none before frame 85, and a +2's menu none before frame 59. Once 128 BASIC is chosen, it reads the keyboard 12 frames later, as the command line's documentation measures.
 
-A text is ASCII. One holding a character no key types, alone or with a shift, is refused before a key goes down. A key that types no character, or a character outside ASCII such as a CPC's £, is held through `run` instead.
+### Characters and keys
 
-A shift goes down beside its key, so a program that reads the keyboard's matrix itself finds one key more than the character typed; text for such a program is typed in lower case. Keys the keyboard already holds, as `set` writes them, stay held through the typing, where the command line lets every key go.
+A newline is RETURN on a CPC and ENTER on a Spectrum. The other control characters:
 
-The keys go down and come up between instructions, a few ticks at most from where the command line puts them. The typing ends at the end of the instruction standing when its frames' ticks have run out, or, as a run does, where a stretch of it ends inside a chain of prefixes.
+| Character | A CPC | A Spectrum |
+| --- | --- | --- |
+| Tab | TAB | No key: refused |
+| Escape | ESC | BREAK: CAPS SHIFT with SPACE |
+| Backspace | DEL | DELETE: CAPS SHIFT with 0 |
+
+The Spectrum's two are typed as the command line types `\e` and `\b`.
+
+Text is ASCII. Text with a character that no key types, alone or with a shift, is refused before any key goes down. For a key that types no character, or a character outside ASCII such as a CPC's £, hold the key through `run` instead.
+
+## Calling a routine
+
+`call` runs a routine the machine holds, as the machine's own `CALL` instruction would. It pushes the program counter at the stack pointer and jumps to the routine. The call ends when the processor returns to the pushed address with the stack pointer back where it was. The machine is then where it was, with whatever the routine left in its registers and memory.
+
+`values` given with a call are written first, as `set` writes them. A call runs at most 1500 frames, and stops sooner at a condition of `until`, or at a `HALT` with interrupts disabled.
+
+The routine is read where the processor reads its address. So where a CPC's ROM is enabled, a call runs the ROM, not the RAM beneath it. A call is refused, with the machine left as it was:
+
+- where the 2 bytes below the stack pointer are under a CPC's enabled ROM or in a Spectrum's ROM, because the pushed return address would not read back;
+- inside a chain of prefixes, described below.
+
+A call leaves interrupts as they are. A run by frames ends inside the frame interrupt's handler on a CPC's firmware and on a 48K, with interrupts disabled. So a routine called there runs without interrupts unless it enables them itself. A +2 in its menu has interrupts enabled there.
+
+If the processor was halted on a `HALT` before the call, it is halted again once the routine returns within the call.
+
+## Several machines at once
+
+Each machine runs independently, and a request is answered when its machine is done with it. Requests to different machines, sent without waiting for their answers, run at the same time. A long run of one machine holds up nothing sent to another, except a `compare` that names the running machine as `other`.
 
 ## BASIC on a Spectrum
 
-A 48K's ROM, and a +2's in 48 BASIC, reads a letter typed where the cursor shows K as a keyword: `p` at the start of a line is PRINT and `j` is LOAD. A +2's 128 BASIC takes its keywords spelt out.
+On a 48K, and on a +2 in 48 BASIC, a letter typed while the cursor shows K types a whole keyword. At the start of a line, `p` types PRINT and `j` types LOAD. A +2's 128 BASIC takes keywords spelt out.
 
-A +2 starts in its menu, which [moves on the cursor keys and chooses on ENTER](https://github.com/tulinmola/colophon-emulator/blob/e2c7278c3ecee3f59b8e43011a8a6e4b02b6fb7c/docs/command-line.en.md). Its cursor down is CAPS SHIFT with 6, so a run holds `CAPS` and `6` for 3 frames, the keys are let go for 6, and ENTER is typed. A run of 18 frames, half as long again as 128 BASIC takes to read the keyboard, comes before anything is typed at it.
+A +2 starts in its menu, which [moves on the cursor keys and chooses on ENTER](https://github.com/tulinmola/colophon-emulator/blob/e2c7278c3ecee3f59b8e43011a8a6e4b02b6fb7c/docs/command-line.en.md). To choose 128 BASIC:
+
+1. Run 89 frames, while the menu starts.
+2. Run 3 frames with `keys` `CAPS` and `6`, the cursor down, then 6 frames with no keys.
+3. Type `\n`, which presses ENTER.
+4. Run 18 frames, half as long again as 128 BASIC takes to read the keyboard, before typing at it.
+
+## Details
+
+**Chains of prefixes.** A chain of `DD` and `FD` prefix bytes is not an instruction until it ends. A run that ends inside one answers `"settled": false`. So does typing: if the ticks for one key run out inside a chain, the typing ends there, and the rest of the text is not typed.
+
+**A `HALT` with interrupts disabled.** A run stops there, answering `"stopped": "halted"`, because nothing can wake the processor: interrupts are disabled and no machine here raises a non-maskable interrupt. A run that starts there runs as asked, still halted, unless `set` has written a non-maskable interrupt, which wakes it, or written the processor as no longer halted. Typing does not stop there, and takes its ticks all the same.
+
+**Shifts.** A shift goes down beside its key, so a program that reads the keyboard's matrix itself finds one key more than the character typed. For such a program, type in lower case.
+
+**Keys already down.** Keys that `set` wrote as down stay down through the typing. The command line instead releases every key.
+
+**When keys change.** Keys go down and come up between instructions, a few ticks at most from where the command line puts them. Typing ends at the end of the instruction running when its frames' ticks run out.
 
 What none of this can do is on [the limits](limits.en.md#running).

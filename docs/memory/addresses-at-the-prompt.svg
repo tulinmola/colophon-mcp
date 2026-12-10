@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250">
+<style>
+text { font-family: ui-serif, Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif; font-size: 12px; fill: #221f1a }
+.quiet { fill: #6d6555 }
+.rule { stroke: #6d6555; stroke-width: 1; fill: none }
+.trace { stroke: #221f1a; stroke-width: 1.5; fill: none }
+.ink { fill: #221f1a }
+.blue { fill: #00697f; fill-opacity: 0.45 }
+.amber { fill: #9a5b00; fill-opacity: 0.45 }
+.red { fill: #8a3324 }
+.empty { fill: none; stroke: #6d6555; stroke-opacity: 0.6 }
+.red-words { fill: #8a3324 }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6e1d7 }
+  .quiet { fill: #9a9384 }
+  .rule { stroke: #9a9384 }
+  .trace { stroke: #e6e1d7 }
+  .ink { fill: #e6e1d7 }
+  .blue { fill: #55c8e0 }
+  .amber { fill: #f0b055 }
+  .red { fill: #d3866a }
+  .empty { stroke: #9a9384 }
+  .red-words { fill: #d3866a }
+}
+</style>
+<text class="quiet" text-anchor="start" x="108" y="18">Addresses: the processor's 64K</text>
+<rect class="empty" x="24" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="49" y="169">&amp;0000</text>
+<rect class="blue" x="76" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="101" y="169">&amp;4000</text>
+<rect class="blue" x="128" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="153" y="169">&amp;8000</text>
+<rect class="blue" x="180" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="205" y="169">&amp;C000</text>
+<rect class="empty" x="232" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="257" y="169">&amp;10000</text>
+<rect class="empty" x="284" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="309" y="169">&amp;14000</text>
+<rect class="empty" x="336" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="361" y="169">&amp;18000</text>
+<rect class="empty" x="388" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="413" y="169">&amp;1C000</text>
+<text class="quiet" text-anchor="middle" x="231" y="198">ram</text>
+<rect class="amber" x="474" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="499" y="169">&amp;0000</text>
+<text class="quiet" text-anchor="middle" x="499" y="198">lower rom</text>
+<rect class="empty" x="560" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="585" y="169">&amp;0000</text>
+<text class="quiet" text-anchor="middle" x="585" y="198">upper rom 0</text>
+<rect class="empty" x="646" y="150" width="50" height="30"/>
+<text text-anchor="middle" x="671" y="169">&amp;0000</text>
+<text class="quiet" text-anchor="middle" x="671" y="198">upper rom 7</text>
+<rect class="amber" x="108" y="28" width="120" height="30"/>
+<text text-anchor="middle" x="168" y="47">&amp;0000 to &amp;3FFF</text>
+<line class="rule" x1="168" y1="58" x2="499" y2="150"/>
+<rect class="blue" x="236" y="28" width="120" height="30"/>
+<text text-anchor="middle" x="296" y="47">&amp;4000 to &amp;7FFF</text>
+<line class="rule" x1="296" y1="58" x2="101" y2="150"/>
+<rect class="blue" x="364" y="28" width="120" height="30"/>
+<text text-anchor="middle" x="424" y="47">&amp;8000 to &amp;BFFF</text>
+<line class="rule" x1="424" y1="58" x2="153" y2="150"/>
+<rect class="blue" x="492" y="28" width="120" height="30"/>
+<text text-anchor="middle" x="552" y="47">&amp;C000 to &amp;FFFF</text>
+<line class="rule" x1="552" y1="58" x2="205" y2="150"/>
+<text class="quiet" text-anchor="start" x="24" y="218">Locations: the machine's memories</text>
+<rect class="blue" x="24" y="230" width="12" height="12"/>
+<text class="quiet" text-anchor="start" x="42" y="240">RAM reached now</text>
+<rect class="amber" x="164" y="230" width="12" height="12"/>
+<text class="quiet" text-anchor="start" x="182" y="240">ROM reached now</text>
+<rect class="empty" x="304" y="230" width="12" height="12"/>
+<text class="quiet" text-anchor="start" x="322" y="240">not reached now</text>
+</svg>
