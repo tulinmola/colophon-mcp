@@ -2565,8 +2565,10 @@ mod tests {
     // is on the heap, where AddressSanitizer sees past its end. A count past
     // a kind's locations would land in the next kind's counts, where it sees
     // nothing amiss, so each kind is given room for twice the machine's
-    // locations, and the second half is to stay zero. A count of the writes
-    // that change what they reach has the run read what a write can change
+    // locations, and the second half is to stay zero. The caller keeps the
+    // counts from run to run, and under the sanitizers zeroing them takes
+    // less time than fresh room for every run. A count of the writes that
+    // change what they reach has the run read what a write can change
     // before each tick and, where the watch sees the tick, after it, so that
     // AddressSanitizer checks those reads too. Each instruction and access to
     // memory is watched by address and by location, over every location the
@@ -2578,6 +2580,7 @@ mod tests {
         last: bool,
         locations: u32,
         ram_size: u32,
+        counts: &mut Vec<u32>,
         run: impl FnOnce(Option<&mut Watch>) -> Run,
     ) -> bool {
         let any_last_bytes = Guard {
@@ -2633,7 +2636,10 @@ mod tests {
         // SAFETY: all-zero bytes are a value of every field of a match.
         let mut matches = vec![unsafe { std::mem::zeroed::<Match>() }; 4];
         let (locations, per_kind) = (locations as usize, 2 * locations as usize);
-        let mut counts = vec![0; KINDS.len() * per_kind];
+        if counts.len() != KINDS.len() * per_kind {
+            *counts = vec![0; KINDS.len() * per_kind];
+        }
+        counts.fill(0);
         // SAFETY: all-zero bytes are a value of every field of a place.
         let mut places = vec![unsafe { std::mem::zeroed::<Place>() }; 4];
         // SAFETY: bindgen renders a capture as integers, bools, and arrays
@@ -2666,7 +2672,7 @@ mod tests {
         let mut watch = Watch::new(
             &conditions,
             &mut matches,
-            &mut counts,
+            counts,
             &mut places,
             u32::MAX,
             u32::MAX,
@@ -2692,7 +2698,7 @@ mod tests {
         // SAFETY: as in sweep.
         let standing = unsafe { std::ptr::read(cpc.machine()) };
         let trials = trials(&standing.encode(), contexts);
-        let (mut watched, mut overflowed) = (0, 0);
+        let (mut watched, mut overflowed, mut counts) = (0, 0, Vec::new());
         let (ran, checked_out) = sweep(&standing, &trials, |written| {
             // SAFETY: as in sweep; restored into the machine it was taken from.
             *cpc.machine_mut() = unsafe { std::ptr::read(&standing) };
@@ -2704,9 +2710,13 @@ mod tests {
             cpc.remap();
             watched += 1;
             let (locations, ram_size) = (cpc.locations(), cpc.ram().len() as u32);
-            if watching_everything(watched % 2 == 0, locations, ram_size, |watch| {
-                cpc.run(u32::MAX, CPC_STANDARD_FRAME_TICKS / 2, watch)
-            }) {
+            if watching_everything(
+                watched % 2 == 0,
+                locations,
+                ram_size,
+                &mut counts,
+                |watch| cpc.run(u32::MAX, CPC_STANDARD_FRAME_TICKS / 2, watch),
+            ) {
                 overflowed += 1;
             }
             true
@@ -2715,9 +2725,14 @@ mod tests {
         (ran, checked_out)
     }
 
+    // set changes no 6845's type, so a type whose state reaches where a
+    // type 0's does not is swept on a machine of its own: a type 1 fills the
+    // second line-end room, and the board holds a type 3's writes to the
+    // clock, as it does a type 4's. Each machine is swept in a test of its
+    // own, so that the three are swept side by side.
     #[test]
     #[ignore = "under the sanitizers: make test-sanitized"]
-    fn nothing_the_check_lets_through_runs_out_of_bounds_on_a_cpc() {
+    fn nothing_the_check_lets_through_runs_out_of_bounds_on_a_cpc_with_a_type_0() {
         let phase = |name: &str| ("fdc.phase", Value::from(name));
         let stage = |name: &str| ("fdc.stage", Value::from(name));
         let execution = phase("UPD765_PHASE_EXECUTION");
@@ -2735,10 +2750,6 @@ mod tests {
             ),
             ("fdc.", &[execution, stage("UPD765_STAGE_DATA")]),
         ];
-        // set changes no 6845's type, so a type whose state reaches where a
-        // type 0's does not is swept on a machine of its own: a type 1 fills
-        // the second line-end room, and the board holds a type 3's writes to
-        // the clock, as it does a type 4's.
         let mut disc = Disc::formatted();
         let mut busy = busy_cpc(sixty_four_k(), 0, &mut disc, false);
         let (ran, checked_out) = sweep_cpc(&mut busy, &contexts);
@@ -2746,16 +2757,26 @@ mod tests {
             ran > 5000 && checked_out > 500,
             "{ran} ran, {checked_out} checked out"
         );
+    }
+
+    #[test]
+    #[ignore = "under the sanitizers: make test-sanitized"]
+    fn nothing_the_check_lets_through_runs_out_of_bounds_on_a_cpc_with_a_type_1() {
         let mut disc = Disc::formatted();
         let mut fresh = busy_cpc(sixty_four_k(), 1, &mut disc, true);
-        let (ran, checked_out) = sweep_cpc(&mut fresh, &contexts[..1]);
+        let (ran, checked_out) = sweep_cpc(&mut fresh, &[("", &[])]);
         assert!(
             ran > 4000 && checked_out > 50,
             "{ran} ran, {checked_out} checked out"
         );
+    }
+
+    #[test]
+    #[ignore = "under the sanitizers: make test-sanitized"]
+    fn nothing_the_check_lets_through_runs_out_of_bounds_on_a_cpc_with_a_type_3() {
         let mut disc = Disc::formatted();
         let mut larger = busy_cpc(vec![0; 0x20000].into_boxed_slice(), 3, &mut disc, false);
-        let (ran, checked_out) = sweep_cpc(&mut larger, &contexts[..1]);
+        let (ran, checked_out) = sweep_cpc(&mut larger, &[("", &[])]);
         assert!(
             ran > 4000 && checked_out > 50,
             "{ran} ran, {checked_out} checked out"
@@ -2780,7 +2801,7 @@ mod tests {
             // SAFETY: as in sweep.
             let standing = unsafe { std::ptr::read(spectrum.machine()) };
             let trials = trials(&standing.encode(), &[("", &[])]);
-            let (mut watched, mut overflowed) = (0, 0);
+            let (mut watched, mut overflowed, mut counts) = (0, 0, Vec::new());
             let (ran, checked_out) = sweep(&standing, &trials, |written| {
                 // SAFETY: as for a CPC.
                 *spectrum.machine_mut() = unsafe { std::ptr::read(&standing) };
@@ -2792,9 +2813,13 @@ mod tests {
                 spectrum.seek();
                 watched += 1;
                 let ram_size = spectrum.ram().len() as u32;
-                if watching_everything(watched % 2 == 0, locations, ram_size, |watch| {
-                    spectrum.run(u32::MAX, SPECTRUM_FRAME_TICKS / 2, watch)
-                }) {
+                if watching_everything(
+                    watched % 2 == 0,
+                    locations,
+                    ram_size,
+                    &mut counts,
+                    |watch| spectrum.run(u32::MAX, SPECTRUM_FRAME_TICKS / 2, watch),
+                ) {
                     overflowed += 1;
                 }
                 true

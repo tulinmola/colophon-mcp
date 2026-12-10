@@ -27,6 +27,7 @@ syn = { version = "=3.0.10", features = ["full"] }
 # unoptimized, over three runs each; building the tests from nothing with
 # four jobs took 81s at 1, 113s at 3 and 41s unoptimized. The crate's own
 # Rust stays unoptimized: with it at level 1 too, a one-line edit to
-# tests/protocol.rs took 38s to rebuild, against 5s.
+# tests/protocol.rs took 38s to rebuild, against 5s. Only test-sanitized
+# builds it at level 1, and its target in the Makefile says why.
 [profile.dev.package."*"]
 opt-level = 1

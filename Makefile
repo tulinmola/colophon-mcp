@@ -30,11 +30,14 @@ test-inspector:
 # The tests are built for the host named outright, so that the build script
 # and the proc macros are not sanitized with them. A trailing array is bounds
 # checked like any other only under -fstrict-flex-arrays=3, and the disc
-# controller ends with one.
+# controller ends with one. The sanitizers check the C alone, which build.rs
+# builds at -O2 whatever the Rust's optimization level, so building the
+# crate's own Rust at level 1, as the crates it depends on are, takes nothing
+# from them: on four threads the tests ran in 170s, against 485s unoptimized.
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fstrict-flex-arrays=3
 
 test-sanitized:
-	CC="$(CC)" CFLAGS="$(SANITIZERS)" \
+	CC="$(CC)" CFLAGS="$(SANITIZERS)" CARGO_PROFILE_DEV_OPT_LEVEL=1 \
 	  RUSTFLAGS="$(RUSTFLAGS) -C default-linker-libraries=yes -C link-arg=-fsanitize=address,undefined" \
 	  cargo test --target "$$(rustc -vV | sed -n 's/host: //p')" \
 	  --target-dir "$${CARGO_TARGET_DIR:-target}/sanitized" --lib -- --include-ignored
