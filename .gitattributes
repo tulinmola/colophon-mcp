@@ -1,0 +1,3 @@
+# The firmware tier compares each diagram byte for byte with the one it draws,
+# and it draws LF. After a CRLF checkout every line differs.
+*.svg text eol=lf
