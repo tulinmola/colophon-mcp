@@ -27,7 +27,7 @@ fn listed(memory: &[u8], address: u16) -> (usize, String) {
 
 // Where SkoolKit writes a hexadecimal number after $ this listing writes it
 // after &, and it writes the halves of IX and IY in capitals, as
-// colophon-player's disassembly names them.
+// colophon-debugger's disassembly names them.
 fn as_listed(skoolkit: &str) -> String {
     skoolkit.replace('$', "&").to_uppercase()
 }
@@ -223,16 +223,16 @@ fn skoolkit(forms: &[(u16, &[u8])]) -> Vec<(usize, String)> {
         .collect()
 }
 
-// Every form reads as SkoolKit reads it, save where colophon-player's
+// Every form reads as SkoolKit reads it, save where colophon-debugger's
 // disassembly names what the documentation does not: IN (C) where SkoolKit
 // writes IN F,(C), IM 0/1 for ED 4E and ED 6E, which it reads as IM 0, NOP for
 // ED followed by a byte no instruction begins with, and BRK for ED FF, which
-// SkoolKit leaves as bytes, after WinAPE (colophon-player's docs/debugger/
-// disassembly.en.md, "The instruction with no datasheet"). And an index prefix
-// before an instruction that has no HL to replace, which SkoolKit leaves as a
-// byte of its own, is listed with the instruction, as the one step runs it:
-// as SkoolKit reads that instruction where it stands, one byte on, and one
-// byte longer.
+// SkoolKit leaves as bytes, after WinAPE (colophon-debugger's
+// docs/disassembly.en.md, "The instruction with no datasheet"). And an index
+// prefix before an instruction that has no HL to replace, which SkoolKit
+// leaves as a byte of its own, is listed with the instruction, as the one step
+// runs it: as SkoolKit reads that instruction where it stands, one byte on,
+// and one byte longer.
 #[test]
 #[ignore = "needs SkoolKit and The Complete Spectrum ROM Disassembly: make test-disassembly"]
 fn every_opcode_form_reads_as_skoolkit_disassembles_it() {

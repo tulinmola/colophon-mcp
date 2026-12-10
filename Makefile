@@ -111,7 +111,7 @@ lint:
 	cargo clippy --all-targets -- --deny warnings
 	$(CLANG_TIDY) $(BRIDGE_SOURCES) -- -std=c99 -Wall -Wextra -I$(EMULATOR_DIR)/src
 
-# A version cut as the player's `npm version` cuts one: VERSION, past the one
+# A version cut as the debugger's `npm version` cuts one: VERSION, past the one
 # Cargo.toml gives, written into Cargo.toml and Cargo.lock and into the two pins
 # the install page gives, committed under its own name and tagged, on a tree
 # with nothing uncommitted. The push is git push --follow-tags.

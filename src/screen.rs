@@ -5,8 +5,6 @@ use crate::emulator::cpc_t;
 use crate::machine::gate_array_rgb;
 use crate::picture::Picture;
 
-// Where the bytes of a picture are, by the names colophon-player's
-// <colophon-cpc-screen> gives its readings.
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Reading {
@@ -83,7 +81,7 @@ fn character_of(base: u32) -> u32 {
 }
 
 // What was asked, with the rest read from the machine as it stands: the
-// geometry from the 6845, as colophon-archive's Cpc.video() reads it, and
+// geometry from the 6845, as colophon-archive's Cpc.screen() reads it, and
 // the mode in force and the inks from the Gate Array. What is given is held
 // to its bounds by whoever gives it, a base to the RAM's, save that a base
 // for the video reading must be a display start.
@@ -162,10 +160,10 @@ fn video_address(ma: u32, raster: u32) -> u32 {
     ((ma & 0x3000) << 2) | ((raster & 7) << 11) | ((ma & 0x3FF) << 1)
 }
 
-// Each byte's address, line by line, as colophon-player's src/js/emulator/
-// cpc_video.js and colophon-archive's src/js/machines/cpc_video.js both read
-// them, save that the video reading counts from the 6845's own start, MA11
-// and MA10 and all, where theirs count from an address.
+// Each byte's address, line by line. The video reading is the one
+// colophon-debugger's src/js/emulator/cpc_video.js and colophon-archive's
+// src/js/machines/cpc_screen.js both make, save that it counts from the
+// 6845's own start, MA11 and MA10 and all, where theirs count from an address.
 fn addresses(screen: &Screen, ram_size: u32) -> Vec<u32> {
     let (width, height) = (screen.width, screen.height);
     let mut addresses = Vec::with_capacity((width * height) as usize);

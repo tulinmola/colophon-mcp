@@ -25,9 +25,9 @@ The protocol changes; the machines do not. Nothing an agent finds may live only 
 
 ## The bridge
 
-- The core is compiled here from a checkout of the emulator standing beside this one, and between it and the server stands a bridge of this repository's own, in `emulator/`, as the player, the archive and the desk each keep theirs. They call theirs the host; here it is the bridge, because in the protocol's own terms the host is the application the agent runs in.
+- The core is compiled here from a checkout of the emulator standing beside this one, and between it and the server stands a bridge of this repository's own, in `emulator/`, as the debugger, the archive and the desk each keep theirs. They call theirs the host; here it is the bridge, because in the protocol's own terms the host is the application the agent runs in.
 - Whatever happens once a tick happens in the bridge, and nothing crosses into Rust once a tick. It keeps no globals: every machine is a context of its own.
-- The bridge is C, and the emulator's conventions hold in it: C99 with `-Wall -Wextra -Werror`, copies of its `.clang-format` and `.clang-tidy`, public identifiers wearing `mcp_` as the player's wear `player_`, and pins touched only through the accessors in the chip headers.
+- The bridge is C, and the emulator's conventions hold in it: C99 with `-Wall -Wextra -Werror`, copies of its `.clang-format` and `.clang-tidy`, public identifiers wearing `mcp_` as the debugger's wear `debugger_`, and pins touched only through the accessors in the chip headers.
 
 ## Tools
 

@@ -64,11 +64,11 @@ The rows are not filtered, in `monitor`'s pictures and `screen`'s alike. [The PN
 
 ## Drawing a CPC's memory
 
-`screen` draws a CPC's memory as a picture, as [the player's screen panel](https://github.com/tulinmola/colophon-player/blob/main/docs/debugger/screen.en.md) does, and uses the same names for its three layouts:
+`screen` draws a CPC's memory as a picture, in one of three layouts:
 
 | `reading` | The bytes laid out as |
 | --- | --- |
-| `video` | The CPC's video hardware reads the screen |
+| `video` | The CPC's video hardware reads the screen, as [the debugger's screen panel](https://github.com/tulinmola/colophon-debugger/blob/main/docs/screen.en.md) does |
 | `linear` | A flat buffer, line after line |
 | `columns` | A buffer that runs down before across |
 

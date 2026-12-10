@@ -1,7 +1,7 @@
 // The decomposition of "Decoding Z80 Opcodes" (Cristian Dinu),
 // http://z80.info/decoding.htm: x, y and z cut from the opcode, p and q from
 // y, and these tables read with them. The emulator's z80.c decodes by the same
-// cuts, and the names are those colophon-player's z80_disassemble.js gives.
+// cuts, and the names are those colophon-debugger's z80_disassemble.js gives.
 const R: [&str; 8] = ["B", "C", "D", "E", "H", "L", "(HL)", "A"];
 const RP: [&str; 4] = ["BC", "DE", "HL", "SP"];
 const RP2: [&str; 4] = ["BC", "DE", "HL", "AF"];

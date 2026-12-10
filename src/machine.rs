@@ -451,8 +451,8 @@ impl DiscState {
 }
 
 // The deck a machine plays, and the reader it points at and asks for
-// pulses, as colophon-player's emulator/deck.h holds them
-// (https://github.com/tulinmola/colophon-player).
+// pulses, as colophon-debugger's emulator/deck.h holds them
+// (https://github.com/tulinmola/colophon-debugger).
 #[derive(Clone, Copy)]
 struct Deck {
     tape: tape_t,

@@ -70,7 +70,7 @@ The fast tier needs no firmware. It uses zeros of the right size in place of eac
 | `compare` reads a 6128's RAM alike under RAM configurations 0 and 4, and a +2's bank 7 after bank 0 takes its place | Fast | The test's own values |
 | A disassembly by location of either 64K of a 6128 is the processor's own | Fast | A twin disassembly |
 | Each CPC's main jumpblock is listed as its entries, and named as each firmware sets it up | Firmware | The machine's own jumpblocks; SOFT 968 |
-| Every instruction of the 48K ROM reads as its disassembly writes it, and every opcode as SkoolKit writes it, except five kinds of form the player's disassembly names otherwise | Disassembly | The Complete Spectrum ROM Disassembly; SkoolKit |
+| Every instruction of the 48K ROM reads as its disassembly writes it, and every opcode as SkoolKit writes it, except five kinds of form [the debugger's disassembly](https://github.com/tulinmola/colophon-debugger/blob/main/docs/disassembly.en.md) names otherwise | Disassembly | The Complete Spectrum ROM Disassembly; SkoolKit |
 | Every firmware name has SOFT 968's number, address and spacing, and each version's main jumpblock has the entries SOFT 968 gives it | Disassembly | SOFT 968's text |
 
 The disassembly tier checks the functions behind `disassemble`, not its answers.

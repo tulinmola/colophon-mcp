@@ -71,7 +71,7 @@ On the computer the server was written on, 1500 of a CPC's frames run in about 6
 
 A CPC's firmware still finds a key down at the end of the run that held it, and one frame later. It finds it released the frame after that.
 
-Keys go by the names [the player](https://github.com/tulinmola/colophon-player) prints on them:
+Keys go by the names [the debugger](https://github.com/tulinmola/colophon-debugger) prints on them:
 
 - **On a CPC**, the keys SOFT 968 draws: `SPACE`, `COPY`, `f5`, `(FIRE 2)`. A key can also be given by its firmware number, its line of the matrix times 8 plus its bit. That is the number a game's own code tests.
 - **On a Spectrum**, the keys' legends, `CAPS` and `SYM` among them.

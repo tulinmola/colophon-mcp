@@ -7871,9 +7871,9 @@ fn linear_and_columns_lay_out_the_bytes_and_wrap_at_the_end_of_the_ram() {
 
 // A row read as the video hardware reads it wraps inside its 2K, "rather
 // than running on into the next one", and its next line lies 2K on
-// (colophon-player's docs/debugger/screen.en.md, "The readings"); an odd
-// base begins at the second byte of its character. Mode 2 lights a pixel for
-// each bit set.
+// (colophon-debugger's docs/screen.en.md, "What it reads and what it
+// assumes"); an odd base begins at the second byte of its character. Mode 2
+// lights a pixel for each bit set.
 #[test]
 fn a_video_row_wraps_inside_its_2k_begins_at_any_byte_and_steps_by_its_width() {
     let roms = Roms::all();

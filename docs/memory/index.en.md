@@ -146,7 +146,7 @@ To find a program's variables, keep a state before a run and compare after it: t
 
 Each instruction comes with its address or location, its bytes and its text. The text is Zilog's mnemonics, with numbers in hexadecimal after `&`, and a relative jump's target worked out.
 
-Undocumented instructions take the names [the player's disassembly](https://github.com/tulinmola/colophon-player/blob/main/docs/debugger/disassembly.en.md) gives them, `ED FF` among them as WinAPE's `BRK`. A chain of `DD` and `FD` prefixes is one instruction, ruled by its last prefix, as `step` runs it.
+Undocumented instructions take the names [the debugger's disassembly](https://github.com/tulinmola/colophon-debugger/blob/main/docs/disassembly.en.md) gives them, `ED FF` among them as WinAPE's `BRK`. A chain of `DD` and `FD` prefixes is one instruction, ruled by its last prefix, as `step` runs it.
 
 ### A CPC's firmware restarts
 

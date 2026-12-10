@@ -18,9 +18,9 @@ pub use crate::emulator::keyboard_key as Key;
 // keyboard.h's KEYBOARD_NO_KEY, which bindgen cannot read through its cast.
 const NO_KEY: Key = 0xFF;
 
-// A CPC's keys by their numbers, named as colophon-player names them, after
+// A CPC's keys by their numbers, named as colophon-debugger names them, after
 // Appendix I of SOFT 968: src/js/emulator/cpc_inscriptions.js at
-// https://github.com/tulinmola/colophon-player. Joystick 0 is the keys in
+// https://github.com/tulinmola/colophon-debugger. Joystick 0 is the keys in
 // brackets; joystick 1 is wired to keys that carry letters and digits.
 pub const CPC_KEYS: [&str; 80] = [
     "↑", "→", "↓", "f9", "f6", "f3", "ENTER", "f.", //
@@ -36,7 +36,7 @@ pub const CPC_KEYS: [&str; 80] = [
 ];
 
 // A Spectrum's keys by half-row and bit, half-row 0 selected by A8, as
-// spectrum.h numbers them, named as colophon-player names them:
+// spectrum.h numbers them, named as colophon-debugger names them:
 // src/js/emulator/spectrum_inscriptions.js.
 pub const SPECTRUM_KEYS: [[&str; 5]; 8] = [
     ["CAPS", "Z", "X", "C", "V"],
